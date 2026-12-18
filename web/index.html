@@ -128,6 +128,19 @@ h1 .under { color: var(--muted); font-weight: 400; }
 .ear-status { margin: 0 2px; font: 12px/1.4 var(--font-mono); color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
 .ear-status:empty { display: none; }
 .engine-status.err { color: var(--fail); }
+.band-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; color: var(--muted); }
+.band-bar[hidden] { display: none; }
+.spot-now { font: 12.5px/1.4 var(--font-mono); overflow-wrap: anywhere; min-width: 0; }
+.spot-now.err { color: var(--fail); }
+.spot-lists { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 12px 14px; display: grid; gap: 8px; }
+.spot-lists[hidden] { display: none; }
+.spot-lists .hint { margin: 0; }
+.spot-row { display: grid; grid-template-columns: minmax(120px, 190px) minmax(0, 1fr); gap: 10px; align-items: center; font-size: 13px; }
+.spot-row label { color: var(--fg); }
+.spot-row label span { color: var(--muted); font: 11.5px/1.3 var(--font-mono); margin-left: 6px; }
+.spot-row input { min-height: 36px; background: var(--canvas); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: 12.5px/1.3 var(--font-mono); min-width: 0; }
+.spot-row input.bad { border-color: var(--fail); }
+@media (max-width: 640px) { .spot-row { grid-template-columns: 1fr; gap: 4px; } }
 
 /* score: it grows with the lanes (--rows, set by the page) so none gets squeezed */
 .score { position: relative; }
@@ -277,6 +290,14 @@ tr.attn td:first-child { color: var(--call); }
       </div>
     </div>
     <p id="engineStatus" class="engine-status" aria-live="polite"></p>
+    <div id="bandBar" class="band-bar" hidden>
+      <button id="spotListsBtn" class="ear" type="button" aria-expanded="false" aria-controls="spotLists">Playlists</button>
+      <span id="spotNow" class="spot-now" aria-live="polite"></span>
+    </div>
+    <div id="spotLists" class="spot-lists" hidden>
+      <p class="hint">A playlist for each mood: in Spotify, Share → Copy link, and paste it here. When the lead project changes, its mood's playlist starts as the song playing ends; a takeover starts at once. A mood with none keeps whatever is playing. Night watch uses Deep field's if it has none.</p>
+      <div id="spotRows"></div>
+    </div>
     <span id="earStatus" class="ear-status" aria-live="polite"></span>
   </section>
 
@@ -380,6 +401,7 @@ tr.attn td:first-child { color: var(--call); }
 <script src="engines/sampled.js"></script>
 <script src="engines/strudel.js"></script>
 <script src="engines/supercollider.js"></script>
+<script src="engines/spotify.js"></script>
 <script>
 (async () => {
 'use strict';
@@ -411,7 +433,7 @@ function save() {
   saveTimer = setTimeout(() => {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify({
-        engine: S.engineId, texture: S.texture, volume: S.volume, scSynths: S.scSynths, drums: S.drumsOn, calls: S.callsOn, lead: P.lead,
+        engine: S.engineId, playlists: SPOT.lists, texture: S.texture, volume: S.volume, scSynths: S.scSynths, drums: S.drumsOn, calls: S.callsOn, lead: P.lead,
         projects: Object.fromEntries([...P.list.values()].map((p) => [p.name, { on: p.on, mood: p.mood }])),
       }));
     } catch {}
@@ -526,6 +548,7 @@ const S = {
   texture: typeof saved.texture === 'number' ? saved.texture : 0.25,
   volume: typeof saved.volume === 'number' ? saved.volume : 0,
   scSynths: typeof saved.scSynths === 'number' ? saved.scSynths : 0, // dB, SuperCollider's pad, bass and voices
+  voiceUntil: 0,        // a voice call's answer is being read aloud until then (wall seconds)
   sourOn: false,
   sourMidi: 0,
   sourHeld: false,      // the sour note held: for SOUR_HOLD bars after a failure, then restated now and then
@@ -538,6 +561,16 @@ const S = {
   target: null,
 };
 const P = { list: new Map(), lead: typeof saved.lead === 'string' ? saved.lead : 'auto' };
+// Spotify as the band (bridge/spotify.mjs): the Spotify app plays the music, the engine only what tells you something
+const SPOT = {
+  on: false,            // the Spotify engine is the one picked (engines/spotify.js)
+  lists: saved.playlists && typeof saved.playlists === 'object' ? saved.playlists : {}, // mood -> link
+  started: null,        // the link undertone last started (or has waiting for the song to end: pending)
+  pending: false,
+  can: false,           // the bridge can drive it (a Mac with the app)
+};
+// What undertone's band plays; with Spotify as the band these stay silent
+const BAND_PARTS = new Set(['pad', 'bass', 'drum', 'comp', 'layer', 'texture']);
 for (const [name, p] of Object.entries(saved.projects || {})) P.list.set(name, { name, on: p.on !== false, mood: p.mood || 'auto', seen: false });
 
 const lanes = new Map(); // id -> lane
@@ -607,6 +640,7 @@ const io = () => ({
 function E(method, ...args) {
   const eng = S.engine;
   if (!eng || typeof eng[method] !== 'function') return;
+  if (SPOT.on && BAND_PARTS.has(method)) return;
   try { eng[method](...args); } catch (err) { console.warn('undertone engine:', method, err); }
 }
 
@@ -659,12 +693,30 @@ function applyMoodLevel(seconds = 2) {
   E('level', S.playing ? Math.pow(10, levelDb() / 20) : 0);
 }
 
+// While a voice call's answer is read aloud, everything undertone plays sits this far down, on every
+// engine (SuperCollider through its level), and Spotify further still (bridge/spotify.mjs VOICE_DUCK)
+const VOICE_DUCK = 0.25;
+const voiceGain = () => (wall() < S.voiceUntil ? VOICE_DUCK : 1);
+
 function applyLevel() {
   if (!S.audio) return;
   // Peaks sat at -3 dB with the limiter working; a little less leaves it headroom
-  const on = S.playing ? 1.0 : 0;
-  S.audio.master.gain.rampTo(on, S.playing ? 0.6 : 0.4);
-  E('level', S.playing ? Math.pow(10, levelDb() / 20) : 0);
+  const on = S.playing ? voiceGain() : 0;
+  const down = on < S.audio.master.gain.value;
+  S.audio.master.gain.rampTo(on, S.playing ? (down ? 0.3 : 1.2) : 0.4);
+  E('level', S.playing ? Math.pow(10, levelDb() / 20) * voiceGain() : 0);
+}
+
+// A voice call (hooks/register.js): down from the spoken prompt until the answer has been read aloud.
+// Each voice event sets when it ends: the prompt says two minutes at most, the turn's end how long the
+// reading takes.
+let voiceTimer = null;
+function voiceDuck(secs) {
+  S.voiceUntil = wall() + secs;
+  applyLevel();
+  clearTimeout(voiceTimer);
+  voiceTimer = setTimeout(applyLevel, secs * 1000 + 50);
+  if (SPOT.on && S.playing) spot({ op: 'duck', hold: secs, depth: 0.15, exact: true });
 }
 
 function setEngine(id) {
@@ -672,6 +724,7 @@ function setEngine(id) {
   if (!def || (def.local && !LIVE)) return;
   S.engineId = id;
   save();
+  setBand(!!def.spotify);
   renderEngines();
   if (S.audio) startEngine(id);
 }
@@ -1079,10 +1132,11 @@ function pickNote(ln, kind) {
   return pool[idx];
 }
 
-function playLane(ln, midi, time, vel, dur) {
+// silent: on the score only (a tool call while Spotify is the band: the texture is Spotify's)
+function playLane(ln, midi, time, vel, dur, silent = false) {
   if (ln.muted || ln.off) return;
   const d = Tone.Time(dur || DUR[ln.timbre]).toSeconds();
-  E('voice', ln.timbre, midi, time, d, ln.scheduled ? vel * 0.5 : vel);
+  if (!silent) E('voice', ln.timbre, midi, time, d, ln.scheduled ? vel * 0.5 : vel);
   vis.notes.push({ t: toVis(time), lane: ln.id, midi, vel, dur: d });
 }
 
@@ -1096,7 +1150,7 @@ function laneTick(ln, sib, time) {
   if (ln.queue.length) kind = ln.queue.shift();
   else if (ln.energy > 0.05 && Math.random() < ln.energy * 0.11 * (sib % 4 === 0 ? 1.6 : 0.6)) kind = 'ambient';
   if (!kind) return;
-  playLane(ln, pickNote(ln, kind), time, (VEL[kind] || 0.4) * rand(0.85, 1.1));
+  playLane(ln, pickNote(ln, kind), time, (VEL[kind] || 0.4) * rand(0.85, 1.1), undefined, SPOT.on);
 }
 
 function changeChord(time, landed) {
@@ -1180,6 +1234,7 @@ function playBroke(ln) {
   if (ln.off || ln.muted) return;
   const notes = callOf(ln, false);
   notes[notes.length - 1] -= 1;
+  if (!ln.sub) spotDuck(3);
   phrase(ln, notes, '8n', 0.6, false, '2n');
   vis.marks.push({ t: wall(), type: 'broke', lane: ln.id });
 }
@@ -1187,11 +1242,13 @@ function playBroke(ln) {
 // And fixed it: the same call, settled
 function playFixed(ln) {
   if (ln.off || ln.muted) return;
+  if (!ln.sub) spotDuck(2);
   phrase(ln, callOf(ln, false), '8n', 0.5, false, '4n');
 }
 
 function playCall(ln, asking, quieter) {
   if (!S.callsOn || ln.off || ln.muted) return;
+  if (!ln.sub) spotDuck(asking ? 3 : 2);
   phrase(ln, callOf(ln, asking), '8n', quieter ? 0.4 : 0.6, false, asking ? '2n' : '4n');
   vis.marks.push({ t: wall(), type: asking ? 'call' : 'done', lane: ln.id });
 }
@@ -1225,6 +1282,7 @@ function sourTick(bar, time) {
   else if (!S.sourHeld && bar >= S.sourNext) {
     S.sourNext = bar + SOUR_EVERY;
     S.sourMidi = sourMidi();
+    if (!S.sourSub) spotDuck(Tone.Time('1m').toSeconds() + 1);
     E('sour', 'on', S.sourMidi, time);
     E('sour', 'off', S.sourMidi, time + Tone.Time('1m').toSeconds(), S.sourMidi);
   }
@@ -1238,11 +1296,14 @@ function updateSour(quietly = false) {
   if (newest && !S.sourOn) {
     S.sourOn = true;
     S.sourCheck = newest.check;
+    S.sourSub = !!newest.sub;
     S.sourMidi = sourMidi();
+    if (!S.sourSub) spotDuck(4);
     E('sour', 'on', S.sourMidi, now);
     holdSour();
   } else if (newest && newest.check !== S.sourCheck) {
     S.sourCheck = newest.check;
+    S.sourSub = !!newest.sub;
     S.sourMidi = sourMidi();
     E('sour', S.sourHeld ? 'move' : 'on', S.sourMidi, now);
     holdSour();
@@ -1287,6 +1348,7 @@ function playAsk(time, total) {
   const top = fold(m.tonic + 14, 74, 86); // the 9th: open, unresolved
   const notes = [top - 7, top - 5, top, top].slice(-askLength(total)); // 5th, 6th, 9th (and the 9th again, softer)
   const eighth = Tone.Time('8n').toSeconds();
+  spotDuck(1 + notes.length * eighth * 1.5);
   notes.forEach((n, i) => {
     const last = i === notes.length - 1;
     E('bell', n, time + i * eighth * (last ? 1.5 : 1), last ? 1.6 : 0.5, (last && notes.length === 4 ? 0.14 : 0.24));
@@ -1389,6 +1451,7 @@ function ingest(e, source) {
   if (e.type === 'session.end' && !lanes.has(String(e.lane))) return;
   const ln = ensureLane(e, source);
   ln.last = wall();
+  if (typeof e.sub === 'boolean') ln.sub = e.sub; // a subsession: its calls never dip the music (bridge/tiers.mjs)
   if (e.scheduled) ln.scheduled = true;
   if (L.isExternal(e)) ln.external = true;
   if (e.type === 'alive') return;
@@ -1413,6 +1476,7 @@ function ingest(e, source) {
       break;
     }
     case 'turn.start': ln.busy = true; kick(0.1); break;
+    case 'voice': voiceDuck(Math.max(1, Math.min(120, Number(e.secs) || 8))); break;
     case 'turn.end':
       ln.busy = false;
       if (ln.scheduled) { ln.needs = null; break; } // nobody is waiting on a scheduled run's turn
@@ -1462,7 +1526,7 @@ function ingest(e, source) {
       // Each check fails and clears on its own: a passing lint doesn't clear failing tests
       const check = L.checkOf(e);
       if (!ln.failChecks[check]) {
-        const span = { start: wall(), end: null, check, row: Object.keys(ln.failChecks).length };
+        const span = { start: wall(), end: null, check, row: Object.keys(ln.failChecks).length, sub: !!ln.sub };
         ln.fails.push(span);
         ln.failChecks[check] = span;
         playBroke(ln);
@@ -1598,6 +1662,8 @@ function land(n, bar, time) {
   S.leadNow = n.project;
   if (n.mood !== S.moodKey && MOODS[n.mood]) applyMood(n.mood, time);
   if (n.reason === 'takeover') fullNow(bar, S.deck.o.TAKEOVER_BARS); // it earned it: in at full, straight away
+  // Spotify lands a change on the end of the song playing; a takeover cuts straight in
+  spotForMood(n.mood, n.reason === 'takeover' ? 'now' : 'end');
 
   announce(n.project, time);
   Tone.getDraw().schedule(showLead, time);
@@ -1803,6 +1869,7 @@ function restore(snap) {
   if (snap.waitingBy) ingest({ type: 'waiting', projects: snap.waitingBy }, 'live');
   for (const s of snap.lanes || []) {
     const ln = ensureLane(s, 'live');
+    ln.sub = !!s.sub;
     ln.external = ln.external || !!s.external;
     ln.scheduled = !!s.scheduled;
     ln.busy = s.state === 'working';
@@ -1810,7 +1877,7 @@ function restore(snap) {
     if (ln.needs === 'permission' || ln.needs === 'idle') { ln.callsLeft = ln.needs === 'permission' ? 3 : 2; ln.nextCall = wall() + 3; }
     for (const [check, since] of Object.entries(s.failing || {})) {
       if (ln.failChecks[check]) continue;
-      const span = { start: wall() - Math.max(0, Date.now() - since) / 1000, end: null, check, row: Object.keys(ln.failChecks).length };
+      const span = { start: wall() - Math.max(0, Date.now() - since) / 1000, end: null, check, row: Object.keys(ln.failChecks).length, sub: !!ln.sub };
       ln.fails.push(span);
       ln.failChecks[check] = span;
     }
@@ -1963,6 +2030,7 @@ async function play() {
     applyLevel();
     updateDrone();
     updateSour();
+    spotStart();
   } finally {
     btn.disabled = false;
   }
@@ -1978,6 +2046,8 @@ function stop() {
   // ...and the drive ends with the music
   if (S.driving || S.lift || S.drive.phase !== 'off') { S.drive = DJ.createDrive(); S.driving = false; S.lift = false; syncTransport(); }
   applyLevel();
+  // A pause drops a change still waiting for its song to end: the next Play starts it instead
+  if (SPOT.on) { spot({ op: 'pause' }); if (SPOT.pending) { SPOT.started = null; SPOT.pending = false; } }
   setTimeout(() => { if (!S.playing) S.audio.T.pause(); }, 450);
   setPlayUi();
 }
@@ -1991,6 +2061,111 @@ function setPlayUi() {
 // ------------------------------------------------------------------ UI: engines, projects, sessions, jam deck, mix
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// ------------------------------------------------------------------ Spotify as the band
+
+function spot(body) {
+  return fetch('/spotify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive: true })
+    .then((r) => r.json()).catch(() => ({ ok: false, error: 'the bridge did not answer' }));
+}
+// Same rules as the bridge (bridge/spotify.mjs toUri): a Spotify URI or an open.spotify.com link
+const spotLink = (s) => /^(spotify:[a-z]+:[A-Za-z0-9]{22}|https:\/\/open\.spotify\.com\/(intl-[a-z-]+\/)?[a-z]+\/[A-Za-z0-9]{22}([?#].*)?)$/.test(String(s || '').trim());
+const spotListFor = (key) => SPOT.lists[key] || (key === 'nightwatch' ? SPOT.lists.deepfield : '') || '';
+
+// Turn Spotify down under something that tells you something; the bridge folds overlapping ones into one dip
+let duckSent = 0;
+function spotDuck(hold) {
+  if (!SPOT.on || !S.playing) return;
+  const t = performance.now();
+  if (t - duckSent < 250) return;
+  duckSent = t;
+  spot({ op: 'duck', hold: Math.round(hold * 10) / 10 });
+}
+
+// The mood's playlist, unless it's what's on already; a mood with none keeps what's playing
+function spotForMood(key, at) {
+  if (!SPOT.on || !S.playing) return;
+  const uri = spotListFor(key);
+  if (!uri || uri === SPOT.started) return;
+  SPOT.started = uri;
+  spot({ op: 'play', uri, at }).then((r) => { SPOT.pending = !!(r.ok && r.queued); if (!r.ok) { SPOT.started = null; spotSay(r.error, true); } else setTimeout(spotPoll, 1500); });
+}
+
+// Play: the mood's playlist (once per page; after that, carry on where it paused)
+function spotStart() {
+  if (!SPOT.on) return;
+  const uri = spotListFor(S.moodKey);
+  if (uri && uri !== SPOT.started) spotForMood(S.moodKey, 'now');
+  else spot({ op: 'resume' }).then((r) => { if (!r.ok) spotSay(r.error, true); else setTimeout(spotPoll, 1500); });
+}
+
+function spotSay(text, err) {
+  const el = qs('#spotNow');
+  el.textContent = text || '';
+  el.classList.toggle('err', !!err);
+}
+
+let spotTimer = null;
+async function spotPoll() {
+  clearTimeout(spotTimer);
+  if (!SPOT.on) return;
+  const r = await fetch('/spotify').then((x) => x.json()).catch(() => ({ ok: false, error: 'the bridge did not answer' }));
+  SPOT.can = !!(r.ok);
+  if (r.ok && !r.queued && r.state === 'playing') SPOT.pending = false; // it landed
+  if (!r.ok) spotSay(r.error, true);
+  else if (!r.running) spotSay('Open the Spotify app, then press Play', true);
+  else spotSay((r.state === 'playing' ? '▶ ' : '❚❚ ') + (r.track ? r.track + ' · ' + r.artist : 'nothing playing') + (r.queued ? '  (next: the new mood\'s playlist, as this song ends)' : ''));
+  if (SPOT.on) spotTimer = setTimeout(spotPoll, 5000);
+}
+
+// The Spotify engine takes the music from undertone's band at once (its Synth keeps the signals);
+// any other engine gives it back and pauses Spotify
+function setBand(on) {
+  if (on === SPOT.on) return;
+  SPOT.on = on;
+  if (on) {
+    if (S.playing) spotStart();
+    spotPoll();
+  } else {
+    clearTimeout(spotTimer);
+    spotSay('');
+    if (S.playing) spot({ op: 'pause' });
+  }
+  renderBand();
+}
+
+function renderBand() {
+  qs('#bandBar').hidden = !SPOT.on;
+  if (!SPOT.on) { qs('#spotLists').hidden = true; qs('#spotListsBtn').setAttribute('aria-expanded', 'false'); }
+}
+
+function renderSpotRows() {
+  qs('#spotRows').innerHTML = Object.entries(MOODS).map(([k, m]) => {
+    const v = SPOT.lists[k] || '';
+    const id = 'spot-' + k;
+    return `<div class="spot-row"><label for="${id}">${esc(m.name)}<span>${esc(m.label)}</span></label>
+      <input id="${id}" data-mood="${k}" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="${k === 'nightwatch' ? 'Deep field\'s' : 'https://open.spotify.com/playlist/…'}" value="${esc(v)}"></div>`;
+  }).join('');
+}
+
+qs('#spotListsBtn').addEventListener('click', () => {
+  const open = qs('#spotLists').hidden;
+  qs('#spotLists').hidden = !open;
+  qs('#spotListsBtn').setAttribute('aria-expanded', String(open));
+  if (open) renderSpotRows();
+});
+qs('#spotRows').addEventListener('change', (ev) => {
+  const el = ev.target.closest('input[data-mood]');
+  if (!el) return;
+  const v = el.value.trim();
+  const ok = !v || spotLink(v);
+  el.classList.toggle('bad', !ok);
+  if (!ok) return;
+  if (v) SPOT.lists[el.dataset.mood] = v; else delete SPOT.lists[el.dataset.mood];
+  save();
+  // The mood playing got a new playlist: it comes in as the song ends
+  if (spotListFor(S.moodKey) !== SPOT.started) spotForMood(S.moodKey, 'end');
+});
 
 function renderEngines() {
   qs('#engineRow').innerHTML = ENGINES.list.map((d) => {
@@ -2515,6 +2690,9 @@ function loop() {
 window.undertone = { ingest: (e) => ingest(e, 'console'), state: S, lanes, projects: P, audio: null, setEngine };
 
 renderEngines();
+SPOT.on = !!(ENGINES.get(S.engineId) || {}).spotify;
+renderBand();
+if (SPOT.on) spotPoll();
 if (LIVE) {
   qs('#ears').hidden = false;
   setSource('Connecting', false);

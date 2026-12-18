@@ -4,7 +4,8 @@
 // pass, permission prompts, coter-kit's checklist) to the undertone bridge on 127.0.0.1, which
 // streams it to the page in your browser, along with how many coter-kit questions wait on you in
 // each project. Only event types, tool names, check names (test, typecheck, lint, build), project
-// names, counts and a scheduled-run flag leave the session: never prompt text, file paths or commands.
+// names, counts, a scheduled-run flag and, on a voice call, how many seconds the answer takes to read
+// aloud leave the session: never prompt text, answer text, file paths or commands.
 //
 //   /undertone          start the bridge if it isn't running and open the page
 //   /undertone status   is the bridge up, and is this session sending
@@ -47,6 +48,14 @@ let lastWaiting = ''
 let started = false // timers and the command are set up once per module load
 let scheduled = false // this session is a scheduled run: it plays quietly and never calls you
 let promptSeen = false
+let voiceTurn = false // this turn's prompt came in on a voice call: its answer will be read aloud
+
+// About how long a reply takes to read aloud: ~2.6 words a second, plus a breath. Only this number leaves
+export function speakSeconds(text) {
+  const words = String(text || '').split(/\s+/).filter(Boolean).length
+  return Math.max(2, Math.min(120, Math.round(words / 2.6 + 1)))
+}
+export const VOICE_PROMPT = /^\s*Spoken on a voice call\b/
 
 function kindOf(tool) {
   if (/^(Read|Grep|Glob|LS|NotebookRead)$/.test(tool)) return 'read'
@@ -305,6 +314,10 @@ export function register(on, options) {
       if (/^\s*<scheduled-task[\s>]/.test(String(e.text || ''))) scheduled = true
     }
     emit($, 'prompt')
+    // A voice call (coter-kit's voice channel): the music ducks from now until the answer has been read
+    // aloud. Two minutes at most here; the turn's end says how long the reading takes.
+    voiceTurn = VOICE_PROMPT.test(String(e.text || ''))
+    if (voiceTurn) emit($, 'voice', { secs: 120 })
     return next(e)
   })
 
@@ -356,6 +369,11 @@ export function register(on, options) {
   // coter-kit's checks block the stop when they fail; a clean stop after that means they pass
   on('classic.Stop', async ($, e, next) => {
     const result = await next(e)
+    // The answer is about to be read aloud: keep the music down that long (a turn sent back isn't read yet)
+    if (voiceTurn && !(result && result.block)) {
+      voiceTurn = false
+      emit($, 'voice', { secs: speakSeconds(e.last_assistant_message) })
+    }
     if (result && result.block) {
       checksFailing = true
       emit($, 'fail', { check: 'checks', source: 'checks' })

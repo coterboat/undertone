@@ -426,3 +426,21 @@ test('the launcher starts a bridge that outlives it and writes to bridge.log', a
   }
   assert.throws(() => process.kill(pid, 0), 'the bridge left')
 })
+
+test('/spotify turns away what isn\'t an op or a Spotify link before AppleScript runs, and a page elsewhere can\'t drive it', async () => {
+  const b = await bridge()
+  try {
+    const post = (body, origin) => raw(b.port, 'POST', '/spotify', { headers: { 'content-type': 'application/json', ...(origin ? { origin } : {}) }, body: JSON.stringify(body) })
+    const bad = await post({ op: 'nope' })
+    assert.equal(bad.status, 503)
+    assert.match(JSON.parse(bad.text).error, /op is play/)
+    const link = await post({ op: 'play', uri: 'spotify:track:x" & do shell script "id' })
+    assert.equal(link.status, 503)
+    assert.match(JSON.parse(link.text).error, process.platform === 'darwin' ? /not a Spotify link/ : /.+/)
+    assert.equal((await post({ op: 'pause' }, 'http://evil.example')).status, 403)
+    const health = await (await fetch(b.url + '/health')).json()
+    assert.equal(health.spotify.mac, process.platform === 'darwin')
+  } finally {
+    await b.stop()
+  }
+})

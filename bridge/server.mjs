@@ -6,6 +6,8 @@
 //   POST /event           one event or an array of them, as JSON (the mod and outside sources post here)
 //   GET  /health          { ok, name, lanes, listeners, waitingBy, notify, sc, sources }
 //   POST /sc/start, /sc   start SuperCollider; notes for it, relayed to sclang over OSC
+//   GET  /spotify         what the Spotify app is playing; POST /spotify { op: play | next | pause | resume |
+//                         duck, uri, at, hold } drives it (bridge/spotify.mjs, Mac only)
 //   POST /ear             a reaction or snapshot from the page, saved with its analysis (see ear/)
 //   POST /notify/test     a test ping to your phone (ntfy; ~/.config/undertone/ntfy.json)
 //   POST /shutdown        leave now; { "sticky": true } also keeps auto-starts away until a deliberate start
@@ -32,6 +34,8 @@ import { findSclang } from './sclang.mjs'
 import { prune } from './retention.mjs'
 import { writeSummaries, readWeek } from './timesheets.mjs'
 import { superviseSources } from './sources.mjs'
+import { createSpotify } from './spotify.mjs'
+import { createTiers } from './tiers.mjs'
 
 const PORT = Number(process.argv.slice(2).find((a) => /^\d+$/.test(a)) || process.env.UNDERTONE_PORT || 4747)
 // Started by the mod on its own (--auto): it leaves after a quiet hour, and a deliberate stop
@@ -56,12 +60,14 @@ const TYPES = new Set([
   'session.start', 'session.end', 'alive', 'prompt', 'turn.start', 'turn.end', 'attention', 'tool', 'edit',
   'commit', 'push', 'fail', 'pass', 'checklist', 'waiting', 'waiting.open', 'waiting.resolve',
   'pulse', // an outside source: `count` things happened (chats on a site, fills in a bot), played as notes
+  'voice', // a voice call: an answer is being read aloud for `secs` seconds; the music ducks
 ])
 const KINDS = new Set(['read', 'edit', 'run', 'web', 'agent', 'other', 'chime'])
 const REASONS = new Set(['permission', 'idle'])
 const CHECK = /^[a-z][a-z0-9_-]{0,20}(:[A-Za-z0-9_.-]{1,24})?$/
 
 const listeners = new Set()
+const tiers = createTiers({ root: path.join(os.homedir(), '.claude', 'coter-kit', 'live') })
 let state = emptyState()
 
 const clip = (v, n = 80) => String(v ?? '').slice(0, n)
@@ -79,6 +85,9 @@ function clean(e) {
   if (e.scheduled === true) out.scheduled = true
   if (e.what) out.what = clip(e.what, 40)
   for (const k of ['done', 'total', 'count']) if (Number.isFinite(e[k])) out[k] = Math.max(0, Math.min(999, Math.round(e[k])))
+  if (e.type === 'voice') out.secs = Number.isFinite(e.secs) ? Math.max(1, Math.min(120, Math.round(e.secs))) : 8
+  // A subsession (a lane in a worktree, a director's helper): it plays, but never dips the music
+  out.sub = tiers.isSub(out)
   if (e.type === 'waiting' && e.projects && typeof e.projects === 'object') {
     out.projects = {}
     for (const [p, n] of Object.entries(e.projects).slice(0, 40)) if (Number.isFinite(n)) out.projects[clip(p, 64)] = Math.max(0, Math.min(999, Math.round(n)))
@@ -379,6 +388,33 @@ function pagesChanged() {
   scOrphan.unref()
 }
 
+// Spotify as the band (bridge/spotify.mjs). Music undertone started stops with the page, as
+// SuperCollider's does; music you started yourself is left alone (only its volume is put back).
+const spotify = createSpotify({ stateFile: path.join(HOME, 'spotify-duck.json') })
+spotify.recover().then((r) => { if (r.recovered) console.log('undertone: Spotify\'s volume put back after a duck the last bridge left') })
+let spotifyOurs = false
+let spotifyOrphan = null
+function spotifyPagesChanged() {
+  clearTimeout(spotifyOrphan)
+  if (listeners.size || !spotifyOurs) return
+  spotifyOrphan = setTimeout(() => {
+    if (listeners.size || !spotifyOurs) return
+    spotifyOurs = false
+    spotify.pause()
+    console.log(new Date().toISOString() + ' undertone: no page is listening; Spotify paused')
+  }, SC_ORPHAN_MS)
+  spotifyOrphan.unref()
+}
+async function spotifyOp(body) {
+  const op = body && body.op
+  if (op === 'play') { const r = await spotify.play(body.uri, { at: body.at === 'end' ? 'end' : 'now' }); if (r.ok) spotifyOurs = true; return r }
+  if (op === 'resume') { const r = await spotify.resume(); if (r.ok) spotifyOurs = true; return r }
+  if (op === 'pause') { spotifyOurs = false; return spotify.pause() }
+  if (op === 'next') return spotify.next()
+  if (op === 'duck') return spotify.duck({ hold: body.hold, depth: body.depth, exact: body.exact === true })
+  return { ok: false, error: 'op is play, next, pause, resume or duck' }
+}
+
 // SuperCollider keeps the last 30 seconds of its output in a ring buffer; this has it written to a
 // file and answers with where the ring's write head was, so the clip can be put back in order
 function dumpSc(file) {
@@ -451,7 +487,7 @@ function stopSc() {
 const SOURCES_CONFIG = process.env.UNDERTONE_SOURCES_CONFIG || path.join(os.homedir(), '.config', 'undertone', 'sources.json')
 let sources = null
 
-const shutdown = () => Promise.all([stopSc(), sources?.stop(), flushLog()]).then(() => process.exit(0))
+const shutdown = () => Promise.all([stopSc(), spotify.restore(), sources?.stop(), flushLog()]).then(() => process.exit(0))
 
 // ---------------------------------------------------------------- lifetime
 
@@ -587,14 +623,16 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/events') {
-    const snap = snapshot(state, Date.now())
+    const raw = snapshot(state, Date.now())
+    const snap = { ...raw, lanes: raw.lanes.map((l) => ({ ...l, sub: tiers.isSub(l) })) }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     res.write('retry: 2000\n\n')
-    res.write('data: ' + JSON.stringify({ type: 'hello', lanes: snap.lanes.map((l) => ({ lane: l.lane, project: l.project, label: l.label })), waitingBy: snap.waitingBy, state: snap }) + '\n\n')
+    res.write('data: ' + JSON.stringify({ type: 'hello', lanes: snap.lanes.map((l) => ({ lane: l.lane, project: l.project, label: l.label, sub: tiers.isSub(l) })), waitingBy: snap.waitingBy, state: snap }) + '\n\n')
     listeners.add(res)
     pagesChanged()
+    spotifyPagesChanged()
     const ping = setInterval(() => res.write(': ping\n\n'), 20000)
-    req.on('close', () => { clearInterval(ping); listeners.delete(res); pagesChanged() })
+    req.on('close', () => { clearInterval(ping); listeners.delete(res); pagesChanged(); spotifyPagesChanged() })
     return
   }
 
@@ -625,6 +663,16 @@ const server = http.createServer((req, res) => {
       sendToSc(Array.isArray(parsed) ? parsed.slice(0, 200) : [parsed])
       res.writeHead(204).end()
     })
+    return
+  }
+
+  if (url.pathname === '/spotify' && (req.method === 'GET' || req.method === 'POST')) {
+    const answer = (r) => {
+      res.writeHead(r.ok ? 200 : 503, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(r))
+    }
+    if (req.method === 'GET') spotify.status().then(answer)
+    else readJson(req, res, (body) => spotifyOp(body).then(answer))
     return
   }
 
@@ -693,6 +741,7 @@ const server = http.createServer((req, res) => {
       ok: true, name: 'undertone', lanes: Object.keys(state.lanes).length, listeners: listeners.size, waitingBy: state.waitingBy,
       notify: { configured: n.configured, ok: n.ok, reason: n.reason, sent: phone.sent, dropped: phone.dropped },
       sc: { installed: !!SCLANG, running: !!sc.proc, ready: sc.ready },
+      spotify: spotify.health(),
       sources: sources ? sources.status() : { off: true },
       lifetime: { auto: AUTO, idleExitMin: IDLE_EXIT_MS / 60_000, quietForSec: busy() ? 0 : Math.round((Date.now() - quietSince) / 1000) },
     }))

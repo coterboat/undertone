@@ -42,6 +42,18 @@ Pick one at the top of the page. The page conducts in every case (harmony, timin
 
 SuperCollider is started by the bridge (`sclang` running `sc/undertone.scd`) the first time you pick it. It boots on your default output device, using an output-only device for input as well, so it never asks macOS for the microphone. If you switch outputs (say, to headphones), stop the bridge and start it again so SuperCollider picks up the new device. It plays outside the page, so once no page has listened for 10 seconds (a tab closed, the browser quit) the bridge silences it; the next page picks it up again. Install it with `brew install --cask supercollider` on a Mac; on Windows the bridge finds the newest `C:\Program Files\SuperCollider-*\sclang.exe`. `UNDERTONE_SCLANG` points it anywhere else.
 
+## Spotify mode
+
+**Spotify** in the engine row is its own mode: your Spotify app plays the music instead of undertone's band. The pad, bass, drums, the styles and the tool-call notes go quiet, and the Synth plays only what tells you something: each session's call, the sour notes and the asks. Pick any other engine and undertone's band is back and Spotify pauses. Spotify is turned down to 40% under each of those and comes back up over about two seconds. Play and Stop play and pause Spotify too.
+
+**Playlists** gives each mood a playlist: in Spotify, Share → Copy link, and paste it in. The DJ picks the playlist the same way it picks a mood. A lead change starts the new playlist when the song playing ends. A takeover starts it at once. A mood with no playlist keeps whatever is playing, and Night watch uses Deep field's if it has none of its own.
+
+Only a director or a top-level session dips Spotify for its call or its sour note. A subsession (a lane, a director's helper) still plays its call, but the music doesn't move for it ([bridge/tiers.mjs](bridge/tiers.mjs)). coter-kit's live files decide: a session named as a director is top, one named as a lane is a subsession, and otherwise a session in a worktree is a subsession. Without coter-kit, a worktree lane is a subsession.
+
+**A voice call ducks everything, on every engine.** When a prompt arrives on a voice call (coter-kit's voice channel: "Spoken on a voice call…"), undertone drops to a quarter of its level, SuperCollider included, and Spotify to 15% of yours. It stays there until the answer has been read aloud, about 2.6 words a second, worked out at the turn's end; two minutes at most. Only that number of seconds leaves the session, never the prompt or the answer. If the bridge dies while Spotify is ducked, the next bridge puts your volume back (`~/.undertone/spotify-duck.json`).
+
+The bridge drives the desktop app through AppleScript ([bridge/spotify.mjs](bridge/spotify.mjs)), so it's Mac only for now. It needs no API key and costs nothing. Starting a chosen playlist needs Premium. It never opens Spotify itself. The first time, macOS asks whether the bridge's terminal may control Spotify. Music undertone started is paused once no page has listened for 10 seconds; music you started yourself is left playing. A Spotify call can't follow the song's key, so a session's call may clash with the track. The ears buttons record only undertone, never Spotify.
+
 ## Ears
 
 undertone can't be heard by Claude directly, so it keeps what you hear in a form Claude can read. On the local page, next to the engine switch:

@@ -298,6 +298,26 @@ test('a scheduled run is marked from its first prompt, and neither the prompt no
   expect(wire).not.toContain('scheduled-task')
 })
 
+test('a voice call ducks the music: from the spoken prompt, then for as long as the answer takes to read aloud; only the seconds leave', async ($: any, on: any) => {
+  let block = true
+  const { posted, clock } = stubAll(on, { stopBlocks: () => block })
+  await start($, clock)
+  await $.prompt.submit({ text: 'Spoken on a voice call, by a caller who may not know of the latest messages above:\nhow is the secret-plan going', wait: false, origin: { kind: 'user' } })
+  await $.classic.Stop({ last_assistant_message: 'Not yet read aloud: this one is sent back' })
+  block = false
+  const answer = Array.from({ length: 52 }, (_, i) => 'word' + i).join(' ')
+  await $.classic.Stop({ last_assistant_message: answer })
+  // A typed prompt after it: no voice
+  await $.prompt.submit({ text: 'and a typed one', wait: false, origin: { kind: 'user' } })
+  await $.classic.Stop({ last_assistant_message: answer })
+  await clock.advance(200)
+  expect(posted.filter((e) => e.type === 'voice').map((e) => e.secs)).toEqual([120, 21])
+  const wire = JSON.stringify(posted)
+  expect(wire).not.toContain('secret-plan')
+  expect(wire).not.toContain('word7')
+  expect(wire).not.toContain('sent back')
+})
+
 test('a bridge that was running is started again once when it stops answering, and what waited arrives in order', async ($: any, on: any) => {
   const { posted, clock, spawned, state } = stubAll(on, { up: true })
   await start($, clock)
