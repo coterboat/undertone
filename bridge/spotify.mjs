@@ -172,7 +172,16 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     return p
   }
 
+  // A duck's end, run in turn with the duck changes; a timer a newer duck replaced does nothing (RV-008 F1)
+  function arm(ms) {
+    if (duck.timer) timers.clearTimeout(duck.timer)
+    const id = timers.setTimeout(serial(async () => { if (duck.timer === id) release() }), Math.max(0, ms))
+    duck.timer = id
+  }
+
   const duckFor = serial(async ({ hold = 2, depth = DUCK, exact = false } = {}) => {
+    // Whatever runs out while this duck is being set waits for it, then finds itself replaced
+    if (duck.timer) { timers.clearTimeout(duck.timer); duck.timer = null }
     hold = Math.max(0.2, Math.min(120, Number(hold) || 2))
     depth = Math.max(0, Math.min(1, Number.isFinite(Number(depth)) ? Number(depth) : DUCK))
     const until = now() + hold * 1000
@@ -195,8 +204,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       await setVolume(duck.base * depth)
     }
     duck.until = exact ? until : Math.max(duck.until, until)
-    if (duck.timer) timers.clearTimeout(duck.timer)
-    duck.timer = timers.setTimeout(release, Math.max(0, duck.until - now()))
+    arm(duck.until - now())
     return { ok: true, ducked: true }
   })
 
@@ -215,6 +223,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
 
   function release() {
     duck.timer = null
+    if (duck.base == null) return
     const base = duck.base
     const from = duck.depth
     let step = 0
@@ -225,7 +234,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       timers.clearInterval(id)
       duck.release = null
       const r = await settle(base, duck.driver)
-      if (!r.ok) { duck.depth = from; duck.timer = timers.setTimeout(release, RETRY_MS) }
+      if (!r.ok) { duck.depth = 1; arm(RETRY_MS) }
     }), RELEASE_MS / STEPS)
     duck.release = id
   }
@@ -236,7 +245,10 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     if (duck.release) timers.clearInterval(duck.release)
     duck.timer = duck.release = null
     if (duck.base == null) return { ok: true }
-    return settle(duck.base, duck.driver || D())
+    const r = await settle(duck.base, duck.driver || D())
+    // Refused (offline, rate limited): keep trying while the bridge lives (RV-008 F2)
+    if (!r.ok) { duck.depth = 1; arm(RETRY_MS) }
+    return r
   })
 
   function note(base) {

@@ -922,7 +922,8 @@ const LAYER_FALLBACK = {
   // riser: none. An engine without the space kits has no noise to sweep; its lift is the strings alone
 };
 function layer(name, notes, time, dur, vel) {
-  if (vel <= 0.001) return;
+  // Spotify plays the band: a style layer goes nowhere, not to the engine and not to a fallback (RV-008 F3)
+  if (vel <= 0.001 || SPOT.on) return;
   if (S.engine && typeof S.engine.layer === 'function' && S.engine.layer(name, notes, time, dur, vel) !== false) return;
   const f = LAYER_FALLBACK[name];
   if (f) f(notes, time, dur, vel);

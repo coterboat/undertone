@@ -1,0 +1,18 @@
+{
+  "round": "RV-008",
+  "reviewer": "codex",
+  "rubric_sha256": "3cf12b0c80b95d9c99981702afbb7c96dba3101003b7d9d028a51a1bf3438726",
+  "packet_sha256": "b98e55505db242139486fb851a8907b75092d1a62efc8343f73dc7fd579fe22e",
+  "prompt_sha256": "72273af8fe425170d0bb884f82b12db3865bf92626a7698931acd863a6f738af",
+  "response_sha256": "c3f9f615cd4d34fea0b726661e6cbe234f83a52a253f4816cd97df5d5cdccf1d",
+  "started_at": "2026-12-18T05:10:09.244Z",
+  "duration_ms": 249592,
+  "canary": "EXPORT 02ff7f65551bd3bcfe9d71af196589bc",
+  "export": {
+    "head": "1f177b62044978bffda303a611f6affa81d00157",
+    "files": 57,
+    "bytes": 580345,
+    "left_out": [],
+    "isolation_problems": []
+  }
+}

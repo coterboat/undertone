@@ -19,7 +19,12 @@ window.UndertoneEngines.add({
       },
     }
     // Everything else is the Synth's (the conductor never sends the band's parts here)
-    for (const k of Object.keys(synth)) if (k !== 'init') eng[k] = (...a) => synth[k](...a)
+    // Methods called through to it; its other properties (drumKinds, a list) read as they are (RV-008 F4)
+    for (const k of Object.keys(synth)) {
+      if (k === 'init') continue
+      if (typeof synth[k] === 'function') eng[k] = (...a) => synth[k](...a)
+      else Object.defineProperty(eng, k, { get: () => synth[k], enumerable: true })
+    }
     return eng
   },
 })
