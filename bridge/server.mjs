@@ -34,8 +34,9 @@ import { findSclang } from './sclang.mjs'
 import { prune } from './retention.mjs'
 import { writeSummaries, readWeek } from './timesheets.mjs'
 import { superviseSources } from './sources.mjs'
-import { createSpotify, macDriver } from './spotify.mjs'
+import { createSpotify, macDriver, toUri } from './spotify.mjs'
 import { createConnect } from './spotify-connect.mjs'
+import { createSessions, appRoot } from './sessions.mjs'
 import { createTiers } from './tiers.mjs'
 
 const PORT = Number(process.argv.slice(2).find((a) => /^\d+$/.test(a)) || process.env.UNDERTONE_PORT || 4747)
@@ -68,6 +69,13 @@ const REASONS = new Set(['permission', 'idle'])
 const CHECK = /^[a-z][a-z0-9_-]{0,20}(:[A-Za-z0-9_.-]{1,24})?$/
 
 const listeners = new Set()
+// An alert clicked on the page opens its session in the Claude app (bridge/sessions.mjs)
+const sessions = createSessions({ root: process.env.UNDERTONE_CLAUDE_SESSIONS || appRoot() })
+const openUrl = (u) => {
+  // Only claude:// links the bridge built itself reach here
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [u]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', u]] : ['xdg-open', [u]]
+  return new Promise((r) => execFile(cmd, args, { timeout: 5000 }, (err) => r(!err)))
+}
 const tiers = createTiers({ root: path.join(os.homedir(), '.claude', 'coter-kit', 'live') })
 let state = emptyState()
 
@@ -391,6 +399,10 @@ function pagesChanged() {
 
 // Spotify as the band (bridge/spotify.mjs). Music undertone started stops with the page, as
 // SuperCollider's does; music you started yourself is left alone (only its volume is put back).
+// Each mood's playlist (the page's Playlists panel), one set for every page
+const LISTS_FILE = path.join(HOME, 'spotify-lists.json')
+let spotifyLists = (() => { try { const j = JSON.parse(fs.readFileSync(LISTS_FILE, 'utf8')); return j && typeof j === 'object' ? j : null } catch { return null } })()
+
 // Where the music plays: the Mac's Spotify app, or a Spotify Connect device on your account (a PS5)
 const connect = createConnect({ file: path.join(os.homedir(), '.config', 'undertone', 'spotify.json') })
 const mac = macDriver()
@@ -423,6 +435,18 @@ async function spotifyOp(body) {
     spotifyOurs = false
     connect.setTarget(body.id === 'mac' ? { id: 'mac', name: 'this Mac' } : { id: body.id, name: body.name })
     return { ok: true, target: connect.target() }
+  }
+  // The playlist for each mood, kept here so every page and browser plays the same ones
+  if (op === 'lists') {
+    const next = {}
+    for (const [k, v] of Object.entries(body.lists && typeof body.lists === 'object' ? body.lists : {})) {
+      if (!/^[a-z]{1,20}$/.test(k) || typeof v !== 'string' || !toUri(v)) continue
+      next[k] = v.trim().slice(0, 300)
+      if (Object.keys(next).length >= 40) break
+    }
+    spotifyLists = next
+    try { fs.writeFileSync(LISTS_FILE, JSON.stringify(next, null, 2) + '\n') } catch {}
+    return { ok: true, lists: next }
   }
   // Connect your Spotify account: the sign-in page to open; Spotify sends you back to /spotify/callback
   if (op === 'connect') return connect.login({ clientId: body.clientId, redirectUri: 'http://127.0.0.1:' + server.address().port + '/spotify/callback' })
@@ -680,6 +704,11 @@ const server = http.createServer((req, res) => {
     return
   }
 
+  if (req.method === 'GET' && url.pathname === '/spotify/lists') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+    res.end(JSON.stringify({ ok: true, lists: spotifyLists }))
+    return
+  }
   // Your Spotify devices, and where undertone plays now
   if (req.method === 'GET' && url.pathname === '/spotify/devices') {
     const answer = (list) => {
@@ -731,6 +760,19 @@ const server = http.createServer((req, res) => {
       if (ok) phone.sent += 1
       res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ok, configured: n.configured, reason: n.ok ? (send ? '' : 'over the hourly limit') : n.reason }))
+    })
+    return
+  }
+
+  // An alert clicked: open the session that sent it in the Claude app (or its "waiting for you" list)
+  if (req.method === 'POST' && url.pathname === '/focus') {
+    readJson(req, res, (body) => {
+      const hit = sessions.find(body && body.lane)
+      const link = sessions.link(body && body.lane)
+      ;(process.env.UNDERTONE_NO_OPEN ? Promise.resolve(true) : openUrl(link)).then((ok) => {
+        res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok, found: !!hit, title: hit ? hit.title : '' }))
+      })
     })
     return
   }

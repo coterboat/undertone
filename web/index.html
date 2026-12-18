@@ -123,6 +123,8 @@ h1 .under { color: var(--muted); font-weight: 400; }
 .ears { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 8px; font-size: 13px; color: var(--muted); }
 .ear { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 6px 13px; cursor: pointer; font-size: 13px; color: var(--fg); transition: border-color .12s ease; }
 .ear:hover { border-color: var(--muted); }
+.alerts { align-self: center; }
+.alerts[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .ear.love { color: var(--pass); }
 .ear.grates { color: var(--fail); }
 .ear-status { margin: 0 2px; font: 12px/1.4 var(--font-mono); color: var(--muted); overflow-wrap: anywhere; min-width: 0; }
@@ -276,6 +278,7 @@ tr.attn td:first-child { color: var(--call); }
         <svg id="playIcon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5v13l11-6.5z" fill="currentColor"/></svg>
         <span id="playText">Play</span>
       </button>
+      <button id="alertsBtn" class="ear alerts" type="button" aria-pressed="false" title="A notification when a session needs you; click it to open that session in Claude">Alerts off</button>
       <dl class="readout">
         <div><dt>Source</dt><dd id="src">Demo</dd></div>
         <div><dt>Lead</dt><dd id="leadOut">auto</dd></div>
@@ -298,6 +301,7 @@ tr.attn td:first-child { color: var(--call); }
     </div>
     <p id="engineStatus" class="engine-status" aria-live="polite"></p>
     <div id="bandBar" class="band-bar" hidden>
+      <button id="spotBackBtn" class="ear" type="button" hidden title="Spotify is playing something you picked: switch to this mood's playlist">Back to undertone</button>
       <button id="spotListsBtn" class="ear" type="button" aria-expanded="false" aria-controls="spotLists">Playlists</button>
       <span id="spotNow" class="spot-now" aria-live="polite"></span>
     </div>
@@ -451,7 +455,7 @@ function save() {
   saveTimer = setTimeout(() => {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify({
-        engine: S.engineId, playlists: SPOT.lists, texture: S.texture, volume: S.volume, scSynths: S.scSynths, drums: S.drumsOn, calls: S.callsOn, lead: P.lead,
+        engine: S.engineId, playlists: SPOT.lists, alerts: ALERT.on, texture: S.texture, volume: S.volume, scSynths: S.scSynths, drums: S.drumsOn, calls: S.callsOn, lead: P.lead,
         projects: Object.fromEntries([...P.list.values()].map((p) => [p.name, { on: p.on, mood: p.mood }])),
       }));
     } catch {}
@@ -1255,6 +1259,7 @@ function playBroke(ln) {
   const notes = callOf(ln, false);
   notes[notes.length - 1] -= 1;
   if (!ln.sub) spotDuck(3);
+  alertFor(ln, 'broke', 'Something it ran is failing');
   phrase(ln, notes, '8n', 0.6, false, '2n');
   vis.marks.push({ t: wall(), type: 'broke', lane: ln.id });
 }
@@ -1269,6 +1274,7 @@ function playFixed(ln) {
 function playCall(ln, asking, quieter) {
   if (!S.callsOn || ln.off || ln.muted) return;
   if (!ln.sub) spotDuck(asking ? 3 : 2);
+  alertFor(ln, asking ? 'asking' : 'done', asking ? 'Is waiting on you' : 'Finished: your turn');
   phrase(ln, callOf(ln, asking), '8n', quieter ? 0.4 : 0.6, false, asking ? '2n' : '4n');
   vis.marks.push({ t: wall(), type: asking ? 'call' : 'done', lane: ln.id });
 }
@@ -2089,11 +2095,61 @@ function spot(body) {
     .then((r) => r.json()).catch(() => ({ ok: false, error: 'the bridge did not answer' }));
 }
 // Same rules as the bridge (bridge/spotify.mjs toUri): a Spotify URI or an open.spotify.com link
+// A link as Spotify's state names it: open.spotify.com/playlist/ID -> spotify:playlist:ID
+const spotUri = (s) => {
+  const m = /^spotify:([a-z]+):([A-Za-z0-9]{22})$/.exec(String(s || '').trim()) || /open\.spotify\.com\/(?:intl-[a-z-]+\/)?([a-z]+)\/([A-Za-z0-9]{22})/.exec(String(s || ''));
+  return m ? 'spotify:' + m[1] + ':' + m[2] : '';
+};
 const spotLink = (s) => /^(spotify:[a-z]+:[A-Za-z0-9]{22}|https:\/\/open\.spotify\.com\/(intl-[a-z-]+\/)?[a-z]+\/[A-Za-z0-9]{22}([?#].*)?)$/.test(String(s || '').trim());
 const spotListFor = (key) => SPOT.lists[key] || (key === 'nightwatch' ? SPOT.lists.deepfield : '') || '';
 
 // Turn Spotify down under something that tells you something; the bridge folds overlapping ones into one dip
 let duckSent = 0;
+// ------------------------------------------------------------------ alerts
+
+// When a director or top-level session calls for you (the same moments that turn Spotify down), a
+// notification says which and why; clicking it opens that session in the Claude app (the bridge's /focus,
+// bridge/sessions.mjs). Silent: undertone already played the call. Off until you switch it on.
+const ALERT = { on: !!saved.alerts, last: new Map() };
+const ALERT_EVERY_MS = 3 * 60_000; // the same session and reason again: at most this often
+const canAlert = () => typeof Notification !== 'undefined' && Notification.permission === 'granted';
+
+function alertFor(ln, kind, body, force = false) {
+  if (!ALERT.on || !canAlert() || !ln || ln.sub || ln.external || ln.source !== 'live') return false;
+  const key = ln.id + '|' + kind;
+  const now = Date.now();
+  if (!force && now - (ALERT.last.get(key) || 0) < ALERT_EVERY_MS) return false;
+  ALERT.last.set(key, now);
+  let n;
+  try { n = new Notification(ln.label + ' · ' + ln.project, { body: body + '. Click to open it.', tag: 'undertone-' + ln.id, silent: true }); } catch { return false; }
+  n.onclick = () => {
+    n.close();
+    fetch('/focus', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lane: ln.id }) }).catch(() => {});
+  };
+  return true;
+}
+
+function renderAlerts() {
+  const b = qs('#alertsBtn');
+  const blocked = typeof Notification === 'undefined' || Notification.permission === 'denied';
+  b.setAttribute('aria-pressed', String(ALERT.on && canAlert()));
+  b.textContent = blocked ? 'Alerts blocked' : ALERT.on && canAlert() ? 'Alerts on' : 'Alerts off';
+  b.title = blocked ? 'This browser blocks notifications for this page: allow them in its site settings' : 'A notification when a session needs you; click it to open that session in Claude';
+}
+qs('#alertsBtn').addEventListener('click', async () => {
+  if (typeof Notification === 'undefined') return renderAlerts();
+  // What the button shows decides: saved on but blocked since shows off, and a click turns it on
+  if (qs('#alertsBtn').getAttribute('aria-pressed') === 'true') { ALERT.on = false; save(); return renderAlerts(); }
+  const p = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
+  ALERT.on = p === 'granted';
+  save();
+  renderAlerts();
+  // One to try the click on: the session leading the music now, or any live one
+  const ln = lanes.get(S.target) && !lanes.get(S.target).sub ? lanes.get(S.target) : [...lanes.values()].find((l) => l.source === 'live' && !l.sub && !l.ended);
+  if (ALERT.on && ln) alertFor(ln, 'test', 'Alerts are on. This is what one looks like', true);
+});
+renderAlerts();
+
 function spotDuck(hold) {
   if (!SPOT.on || !S.playing) return;
   const t = performance.now();
@@ -2108,14 +2164,23 @@ function spotForMood(key, at) {
   const uri = spotListFor(key);
   if (!uri || uri === SPOT.started) return;
   SPOT.started = uri;
-  spot({ op: 'play', uri, at }).then((r) => { SPOT.pending = !!(r.ok && r.queued); if (!r.ok) { SPOT.started = null; spotSay(r.error, true); } else setTimeout(spotPoll, 1500); });
+  spot({ op: 'play', uri, at }).then((r) => {
+    SPOT.pending = !!(r.ok && r.queued);
+    // You changed direction in Spotify yourself: the DJ leaves your pick alone (Back to undertone takes over)
+    if (r.ok && r.yours) SPOT.started = null;
+    if (!r.ok) { SPOT.started = null; spotSay(r.error, true); } else setTimeout(spotPoll, 1500);
+  });
 }
 
-// Play: the mood's playlist (once per page; after that, carry on where it paused)
-function spotStart() {
+// Play: the mood's playlist, unless Spotify is already on it (a page reopened, or something else took the
+// device over, such as an album picked on the PS5 itself: Play takes the music back)
+async function spotStart() {
   if (!SPOT.on) return;
-  const uri = spotListFor(S.moodKey);
-  if (uri && uri !== SPOT.started) spotForMood(S.moodKey, 'now');
+  await spotLoadLists();
+  const link = spotListFor(S.moodKey);
+  const now = link ? await fetch('/spotify').then((x) => x.json()).catch(() => null) : null;
+  const on = now && now.ok && now.context && spotUri(link) === now.context;
+  if (link && !on) { SPOT.started = null; spotForMood(S.moodKey, 'now'); }
   else spot({ op: 'resume' }).then((r) => { if (!r.ok) spotSay(r.error, true); else setTimeout(spotPoll, 1500); });
 }
 
@@ -2135,7 +2200,8 @@ async function spotPoll() {
   if (!r.ok) spotSay(r.error, true);
   else if (!r.running) spotSay('Open the Spotify app, then press Play', true);
   else if (r.state === 'stopped' && r.device) spotSay('Nothing playing on ' + r.device + ': press Play', false);
-  else spotSay((r.state === 'playing' ? '▶ ' : '❚❚ ') + (r.track ? r.track + ' · ' + r.artist : 'nothing playing') + (r.device && r.device !== 'this Mac' ? '  on ' + r.device : '') + (r.queued ? '  (next: the new mood\'s playlist, as this song ends)' : ''));
+  else spotSay((r.state === 'playing' ? '▶ ' : '❚❚ ') + (r.track ? r.track + ' · ' + r.artist : 'nothing playing') + (r.device && r.device !== 'this Mac' ? '  on ' + r.device : '') + (r.queued ? '  (next: the new mood\'s playlist, as this song ends)' : '') + (r.yours ? '  (your pick: undertone leaves it be)' : ''));
+  qs('#spotBackBtn').hidden = !(r.ok && r.yours);
   if (SPOT.on) spotTimer = setTimeout(spotPoll, 5000);
 }
 
@@ -2176,6 +2242,8 @@ async function renderSpotTarget() {
   qs('#spotConnect').hidden = d.connected;
   if (d.error) spotSay(d.error, true);
 }
+qs('#spotBackBtn').addEventListener('click', () => { SPOT.started = null; SPOT.pending = false; if (S.playing) spotForMood(S.moodKey, 'now'); else spotStart(); });
+
 qs('#spotTarget').addEventListener('change', async (ev) => {
   const o = ev.target.selectedOptions[0];
   if (!o.value) {
@@ -2202,6 +2270,16 @@ qs('#spotConnectBtn').addEventListener('click', async () => {
   document.addEventListener('visibilitychange', back);
 });
 
+// The playlists live on the bridge, so every page and browser plays the same ones. The bridge's set wins;
+// a bridge that has none yet takes this page's (the ones saved here before they moved)
+const spotSaveLists = () => spot({ op: 'lists', lists: SPOT.lists }).catch(() => {});
+async function spotLoadLists() {
+  const r = await fetch('/spotify/lists').then((x) => x.json()).catch(() => null);
+  if (!r || !r.ok) return;
+  if (r.lists && Object.keys(r.lists).length) { SPOT.lists = r.lists; save(); if (!qs('#spotLists').hidden) renderSpotRows(); }
+  else if (Object.keys(SPOT.lists).length) spotSaveLists();
+}
+
 function renderSpotRows() {
   qs('#spotRows').innerHTML = Object.entries(MOODS).map(([k, m]) => {
     const v = SPOT.lists[k] || '';
@@ -2226,6 +2304,7 @@ qs('#spotRows').addEventListener('change', (ev) => {
   if (!ok) return;
   if (v) SPOT.lists[el.dataset.mood] = v; else delete SPOT.lists[el.dataset.mood];
   save();
+  spotSaveLists();
   // The mood playing got a new playlist: it comes in as the song ends
   if (spotListFor(S.moodKey) !== SPOT.started) spotForMood(S.moodKey, 'end');
 });
@@ -2754,6 +2833,7 @@ window.undertone = { ingest: (e) => ingest(e, 'console'), state: S, lanes, proje
 
 renderEngines();
 SPOT.on = !!(ENGINES.get(S.engineId) || {}).spotify;
+spotLoadLists();
 renderBand();
 if (SPOT.on) spotPoll();
 if (LIVE) {

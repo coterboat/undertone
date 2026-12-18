@@ -67,7 +67,7 @@ test('off a Mac it says so and runs nothing', async () => {
 test('it never opens Spotify: closed, it reports that and plays nothing', async () => {
   const app = fakeApp({ running: false })
   const s = createSpotify({ platform: 'darwin', run: app.run })
-  assert.deepEqual(await s.status(), { ok: true, running: false, queued: null })
+  assert.deepEqual(await s.status(), { ok: true, running: false, queued: null, yours: false })
   const r = await s.play('spotify:playlist:37i9dQZF1DX0SM0LYsmbMT')
   assert.equal(r.ok, false)
   assert.match(r.error, /not open/)

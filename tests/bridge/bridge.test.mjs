@@ -462,3 +462,40 @@ test('/spotify/devices says no account is connected yet; a sign-in undertone did
     await b.stop()
   }
 })
+
+test('the mood playlists are kept on the bridge for every page; bad links are dropped', async () => {
+  const home = tmpHome()
+  const b = await bridge({ home })
+  try {
+    assert.equal((await (await fetch(b.url + '/spotify/lists')).json()).lists, null)
+    const post = (body) => raw(b.port, 'POST', '/spotify', { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const r = JSON.parse((await post({ op: 'lists', lists: { lofi: 'https://open.spotify.com/playlist/3DIjw8eboATMgRN2RC6mz6?si=x', dusk: 'not a link', 'Bad Key': 'spotify:playlist:3DIjw8eboATMgRN2RC6mz6' } })).text)
+    assert.deepEqual(Object.keys(r.lists), ['lofi'])
+    assert.deepEqual((await (await fetch(b.url + '/spotify/lists')).json()).lists, r.lists)
+  } finally {
+    await b.stop()
+  }
+  // And still there for the next bridge
+  const b2 = await bridge({ home })
+  try {
+    assert.deepEqual(Object.keys((await (await fetch(b2.url + '/spotify/lists')).json()).lists), ['lofi'])
+  } finally {
+    await b2.stop()
+  }
+})
+
+test('/focus opens the session an alert came from, and only from the page itself', async () => {
+  const home = tmpHome()
+  const root = path.join(home, 'claude-sessions', 'a', 'b')
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(root, 'local_abc.json'), JSON.stringify({ sessionId: 'local_abc', cliSessionId: '09a05186-0000', title: 'Undertone' }))
+  const b = await bridge({ home, env: { UNDERTONE_CLAUDE_SESSIONS: path.join(home, 'claude-sessions'), UNDERTONE_NO_OPEN: '1' } })
+  try {
+    const post = (body, headers = {}) => raw(b.port, 'POST', '/focus', { headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
+    assert.deepEqual(JSON.parse((await post({ lane: '09a05186' })).text), { ok: true, found: true, title: 'Undertone' })
+    assert.equal(JSON.parse((await post({ lane: 'zzzzzzzz' })).text).found, false)
+    assert.equal((await post({ lane: '09a05186' }, { origin: 'https://evil.example' })).status, 403)
+  } finally {
+    await b.stop()
+  }
+})

@@ -48,6 +48,12 @@ SuperCollider is started by the bridge (`sclang` running `sc/undertone.scd`) the
 
 **Playlists** gives each mood a playlist: in Spotify, Share → Copy link, and paste it in. The DJ picks the playlist the same way it picks a mood. A lead change starts the new playlist when the song playing ends. A takeover starts it at once. A mood with no playlist keeps whatever is playing, and Night watch uses Deep field's if it has none of its own.
 
+**Your pick stays yours.** Put on a playlist, album or artist from the Spotify app yourself (on the PS5, your phone) and undertone follows you: the DJ's mood changes leave it alone, and the page says so. **Back to undertone** (or Play) takes the music back to the mood's playlist. Spotify's own autoplay radio is nobody's pick, so the DJ still replaces it.
+
+The playlists live on the bridge (`~/.undertone/spotify-lists.json`), so every page and browser plays the same ones.
+
+**Alerts.** Switch **Alerts** on beside Play and your browser shows a notification when a director or top-level session calls for you (it's waiting on you, it finished, something it ran is failing): the same moments that dip the music. Click it and the bridge opens that session in the Claude app (`claude://code/continue`, found from the app's own session records). Silent, one per session at a time, the same reason at most every 3 minutes. A light dip under these, to 70% of your volume; a voice call's answer still goes to 15%.
+
 **Asking for a song.** A session (or a voice call through one) can play a song for you: `POST /spotify` with `{"op":"play","uri":"spotify:track:…"}` (or an open.spotify.com link). It plays now, once: when it ends, the music goes back to the playlist undertone was playing instead of running on into Spotify's autoplay radio of that song. A playlist, album or artist sent the same way stays until the next mood change.
 
 **On your PS5, or any Spotify device.** Under Playlists, **Play on** picks where the music plays: this Mac's app, or any Spotify Connect device on your account (a PS5, a speaker, a phone), through the Spotify Web API ([bridge/spotify-connect.mjs](bridge/spotify-connect.mjs)). It works from any machine, not only a Mac. Connect your account once:

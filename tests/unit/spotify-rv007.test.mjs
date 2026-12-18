@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createSpotify } from '../../bridge/spotify.mjs'
+import { createSpotify, DUCK } from '../../bridge/spotify.mjs'
 import { createConnect } from '../../bridge/spotify-connect.mjs'
 
 const idle = { setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} }
@@ -18,7 +18,7 @@ test('F1: a restore Spotify refused leaves the duck noted, so the next bridge st
   const s = createSpotify({ driver, stateFile, now: () => 0, timers: idle })
   await s.duck()
   await s.restore()
-  assert.equal(volume, 32)
+  assert.equal(volume, Math.round(80 * DUCK))
   assert.equal(fs.existsSync(stateFile), true, 'the note stays until the volume is back')
   assert.equal(s.health().ducked, true)
   refuse = false
