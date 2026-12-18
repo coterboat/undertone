@@ -1,6 +1,6 @@
 # undertone roadmap
 
-Updated 2026-12-18, at 0.15.0. What's built, what's next and in what order, and what waits on purpose. The day-to-day threads live in coter-kit's brain; this is the plan they hang off. Change it when the order changes.
+Updated 2026-12-18, at 0.15.1. What's built, what's next and in what order, and what waits on purpose. The day-to-day threads live in coter-kit's brain; this is the plan they hang off. Change it when the order changes.
 
 ## Where it is
 
@@ -26,6 +26,7 @@ Updated 2026-12-18, at 0.15.0. What's built, what's next and in what order, and 
 | 0.13.0 (`9f3a846`) | After "Synthetic God" (Alex's reference): Deep field earns a drive (a lift, a drop to 120 with kick, sub, sixteenth sequencer and hat, back when the room calms; under 2 an hour on a real day). Far shore less bland: the galaxy-map arpeggio, CS-80 brass swells, a breathing pad, richer voicings every other pass |
 | 0.14.0 | Night watch, Deep field's late-night sibling (21:00-05:00, slowed to 72, a choir); the first listening review's fixes: SuperCollider's kick and bass rebuilt (sub 58% to 28% in an offline render), mood trims, Afterhours with planned rests; a SuperCollider synths slider; weekly listening reviews (docs/listening) |
 | 0.15.0 | Spotify mode, its own engine: a playlist per mood that the DJ changes at a song's end, on the Mac's app or any Spotify Connect device (a PS5) through your account; undertone keeps calls, sour notes and asks on top and turns Spotify down under them. A voice call's answer ducks every engine. Only a director or top-level session dips the music. Codex RV-007 and RV-008 |
+| 0.15.1 | Spotify, after a night on the PS5: a song asked for plays once, then undertone's playlist comes back; music you pick in Spotify yourself is never replaced by the DJ; the playlists live on the bridge, one set for every page; a lighter dip under calls (70%); Alerts, a notification that opens the session needing you in the Claude app. Codex RV-009 to RV-012 |
 
 ## Now
 
