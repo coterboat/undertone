@@ -1690,7 +1690,7 @@ function land(n, bar, time) {
   if (n.mood !== S.moodKey && MOODS[n.mood]) applyMood(n.mood, time);
   if (n.reason === 'takeover') fullNow(bar, S.deck.o.TAKEOVER_BARS); // it earned it: in at full, straight away
   // Spotify lands a change on the end of the song playing; a takeover cuts straight in
-  spotForMood(n.mood, n.reason === 'takeover' ? 'now' : 'end');
+  spotForMood(n.mood, n.reason === 'takeover' ? 'now' : 'end', true);
 
   announce(n.project, time);
   Tone.getDraw().schedule(showLead, time);
@@ -2161,12 +2161,13 @@ function spotDuck(hold) {
 }
 
 // The mood's playlist, unless it's what's on already; a mood with none keeps what's playing
-function spotForMood(key, at) {
+// auto: the DJ's change, which leaves music you picked yourself alone (Back to undertone and Play don't pass it)
+function spotForMood(key, at, auto = false) {
   if (!SPOT.on || !S.playing) return;
   const uri = spotListFor(key);
   if (!uri || uri === SPOT.started) return;
   SPOT.started = uri;
-  spot({ op: 'play', uri, at }).then((r) => {
+  spot({ op: 'play', uri, at, auto }).then((r) => {
     SPOT.pending = !!(r.ok && r.queued);
     // You changed direction in Spotify yourself: the DJ leaves your pick alone (Back to undertone takes over)
     if (r.ok && r.yours) SPOT.started = null;

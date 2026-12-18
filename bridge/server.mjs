@@ -424,7 +424,7 @@ function spotifyPagesChanged() {
 }
 async function spotifyOp(body) {
   const op = body && body.op
-  if (op === 'play') { const r = await spotify.play(body.uri, { at: body.at === 'end' ? 'end' : 'now' }); if (r.ok) spotifyOurs = true; return r }
+  if (op === 'play') { const r = await spotify.play(body.uri, { at: body.at === 'end' ? 'end' : 'now', auto: body.auto === true }); if (r.ok) spotifyOurs = true; return r }
   if (op === 'resume') { const r = await spotify.resume(); if (r.ok) spotifyOurs = true; return r }
   if (op === 'pause') { spotifyOurs = false; return spotify.pause() }
   if (op === 'next') return spotify.next()

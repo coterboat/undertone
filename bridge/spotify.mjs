@@ -153,9 +153,14 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     queue.timer = timers.setInterval(checkEnd, D().pollMs || POLL_MS)
   }
 
-  async function play(input, { at = 'now' } = {}) {
+  // auto: the DJ's own change (a takeover), not you: it leaves your pick alone like a change at a song's end
+  async function play(input, { at = 'now', auto = false } = {}) {
     const uri = toUri(input)
     if (!uri) return { ok: false, error: 'not a Spotify link or URI' }
+    if (auto && at !== 'end') {
+      const s = await status()
+      if (s.ok && s.yours) return { ok: true, queued: false, yours: true } // RV-012 F1
+    }
     if (at === 'end') {
       // A song you asked for is still to play out (or still being sent): the change waits behind it, the song
       // isn't cut (RV-009 F1, RV-010 F2). A change at a song's end never cancels a play: it isn't a new turn
@@ -192,8 +197,8 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       return r
     }
     const r = await D().play(uri)
-    // Only a playlist that started is one to come back to (RV-009 F4)
-    if (r && r.ok !== false && isList(uri)) list = uri
+    // Only a playlist that started, and only the newest one asked for, is one to come back to (RV-009 F4, RV-012 F4)
+    if (r && r.ok !== false && isList(uri) && mine === turn) list = uri
     return r
   }
 
@@ -201,8 +206,12 @@ export function createSpotify({ run = osascript, platform = process.platform, no
   async function checkEnd() {
     if (checking || !queue.uri) return
     checking = true
+    const asked = queue.uri
+    const t = turn
     try {
       const s = await status()
+      // Stop or a newer play while Spotify answered: this poll's change is gone (RV-012 F3)
+      if (t !== turn || queue.uri !== asked) return
       // A song just asked for: Spotify reports it a poll or two late, and the track before it is not its end.
       // One never seen playing within 30 s (Spotify didn't take it, or sat paused) leaves nothing waiting (RV-009 F3)
       if (!queue.seen) {
@@ -211,13 +220,16 @@ export function createSpotify({ run = osascript, platform = process.platform, no
         return
       }
       if (!s.ok || !s.running) return clearQueue()
-      if (s.state !== 'playing') return // paused: wait
+      // A song you asked for that ran out with nothing after it (stopped at its start or its end): it's over,
+      // back to the playlist. Paused part-way is just a pause (RV-012 F2)
+      const over = queue.song && s.state !== 'playing' && (s.uri !== queue.track || s.position <= 0.5 || (s.duration > 0 && s.position >= s.duration - END_SLACK_S))
+      if (s.state !== 'playing' && !over) return // paused: wait
       // You put something on yourself while a change waited: your pick stays, the change is dropped (RV-010 F1)
       if (s.yours) return clearQueue()
       // The song's last seconds, or the next song already started (a poll can miss the last seconds:
       // the Connect driver looks every 2 s)
       const changed = queue.track && s.uri && s.uri !== queue.track
-      if (changed || (s.duration > 0 && s.position >= s.duration - END_SLACK_S)) {
+      if (over || changed || (s.duration > 0 && s.position >= s.duration - END_SLACK_S)) {
         // Kept until Spotify takes it: refused (rate limited, offline), it's tried on the next polls, then
         // given up and reported (RV-011 F3)
         const uri = queue.uri
