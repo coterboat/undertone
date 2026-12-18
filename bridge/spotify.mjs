@@ -117,7 +117,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
   // Your pick: a playlist, album or artist on the device that undertone didn't start (you changed direction in
   // the Spotify app). The DJ's mood changes leave it alone; Play or Back to undertone takes the music back.
   // Spotify's own radio (a station, nothing at all) is nobody's pick. Alex, 12-18
-  const yours = (s) => !!(s && s.running && s.state === 'playing' && isList(s.context) && s.context !== list && !(queue.song && queue.uri))
+  const yours = (s) => !!(s && s.running && s.state === 'playing' && isList(s.context) && s.context !== list && s.context !== queue.uri)
 
   async function status() {
     const s = await D().state()
@@ -146,12 +146,16 @@ export function createSpotify({ run = osascript, platform = process.platform, no
   async function play(input, { at = 'now' } = {}) {
     const uri = toUri(input)
     if (!uri) return { ok: false, error: 'not a Spotify link or URI' }
-    const mine = ++turn
     if (at === 'end') {
-      // A song you asked for is still to play out: the change waits behind it, the song isn't cut (RV-009 F1)
+      // A song you asked for is still to play out (or still being sent): the change waits behind it, the song
+      // isn't cut (RV-009 F1, RV-010 F2). A change at a song's end never cancels a play: it isn't a new turn
       if (queue.song && queue.uri) { queue.uri = uri; return { ok: true, queued: true } }
+      const t = turn
       const s = await status()
-      if (mine !== turn) return { ok: true, queued: false, superseded: true }
+      if (t !== turn || (queue.song && queue.uri)) {
+        if (queue.song && queue.uri) { queue.uri = uri; return { ok: true, queued: true } }
+        return { ok: true, queued: false, superseded: true }
+      }
       if (s.ok && s.yours) return { ok: true, queued: false, yours: true }
       // Nothing playing (paused, stopped, closed): there's no song to wait for
       if (s.ok && s.running && s.state === 'playing') {
@@ -161,16 +165,25 @@ export function createSpotify({ run = osascript, platform = process.platform, no
         return { ok: true, queued: true }
       }
     }
+    const mine = ++turn
     clearQueue()
     // A single song (asked for by a session or on a voice call) is a one-off: once it ends, back to the
     // playlist undertone was playing, not on to Spotify's autoplay radio of that song
-    const back = !isList(uri) ? list || (await status().then((s) => (s.ok && isList(s.context) ? s.context : null))) : null
-    if (mine !== turn) return { ok: true, superseded: true }
+    if (!isList(uri)) {
+      const s = list ? null : await status()
+      if (mine !== turn) return { ok: true, superseded: true }
+      // A mood change that came in meanwhile is where it goes back to
+      const back = queue.uri || list || (s && s.ok && isList(s.context) ? s.context : null)
+      clearQueue()
+      // Waiting before the song is even sent, so a mood change in the meantime lines up behind it (RV-010 F2)
+      if (back) wait(back, uri, false, true)
+      const r = await D().play(uri)
+      if (!(r && r.ok !== false) && mine === turn && queue.track === uri) clearQueue()
+      return r
+    }
     const r = await D().play(uri)
-    const ok = r && r.ok !== false
     // Only a playlist that started is one to come back to (RV-009 F4)
-    if (ok && isList(uri)) list = uri
-    else if (ok && back && mine === turn) wait(back, uri, false, true)
+    if (r && r.ok !== false && isList(uri)) list = uri
     return r
   }
 
@@ -189,6 +202,8 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       }
       if (!s.ok || !s.running) return clearQueue()
       if (s.state !== 'playing') return // paused: wait
+      // You put something on yourself while a change waited: your pick stays, the change is dropped (RV-010 F1)
+      if (s.yours) return clearQueue()
       // The song's last seconds, or the next song already started (a poll can miss the last seconds:
       // the Connect driver looks every 2 s)
       const changed = queue.track && s.uri && s.uri !== queue.track

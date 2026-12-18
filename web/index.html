@@ -2272,11 +2272,13 @@ qs('#spotConnectBtn').addEventListener('click', async () => {
 
 // The playlists live on the bridge, so every page and browser plays the same ones. The bridge's set wins;
 // a bridge that has none yet takes this page's (the ones saved here before they moved)
-const spotSaveLists = () => spot({ op: 'lists', lists: SPOT.lists }).catch(() => {});
+const spotSaveLists = () => spot({ op: 'lists', lists: SPOT.lists }).then((r) => { if (r && !r.ok) spotSay('Playlists not saved: ' + r.error, true); }).catch(() => {});
 async function spotLoadLists() {
   const r = await fetch('/spotify/lists').then((x) => x.json()).catch(() => null);
   if (!r || !r.ok) return;
-  if (r.lists && Object.keys(r.lists).length) { SPOT.lists = r.lists; save(); if (!qs('#spotLists').hidden) renderSpotRows(); }
+  // A set on the bridge wins, an empty one too (you cleared them); only a bridge that never had any takes
+  // this page's (RV-010 F3)
+  if (r.lists && typeof r.lists === 'object') { SPOT.lists = r.lists; save(); if (!qs('#spotLists').hidden) renderSpotRows(); }
   else if (Object.keys(SPOT.lists).length) spotSaveLists();
 }
 

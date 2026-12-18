@@ -444,8 +444,15 @@ async function spotifyOp(body) {
       next[k] = v.trim().slice(0, 300)
       if (Object.keys(next).length >= 40) break
     }
+    // Saved to disk (whole, by rename) before anyone is told: a set that didn't save isn't kept (RV-010 F4)
+    try {
+      fs.mkdirSync(path.dirname(LISTS_FILE), { recursive: true })
+      fs.writeFileSync(LISTS_FILE + '.tmp', JSON.stringify(next, null, 2) + '\n')
+      fs.renameSync(LISTS_FILE + '.tmp', LISTS_FILE)
+    } catch (err) {
+      return { ok: false, error: 'could not save them: ' + String(err.code || err.message || err) }
+    }
     spotifyLists = next
-    try { fs.writeFileSync(LISTS_FILE, JSON.stringify(next, null, 2) + '\n') } catch {}
     return { ok: true, lists: next }
   }
   // Connect your Spotify account: the sign-in page to open; Spotify sends you back to /spotify/callback

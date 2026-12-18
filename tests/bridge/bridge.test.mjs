@@ -499,3 +499,17 @@ test('/focus opens the session an alert came from, and only from the page itself
     await b.stop()
   }
 })
+
+test('playlists the disk refused are not reported saved (RV-010 F4)', async () => {
+  const home = tmpHome()
+  // A folder where the file goes: the write fails
+  fs.mkdirSync(path.join(home, '.undertone', 'spotify-lists.json'), { recursive: true })
+  const b = await bridge({ home })
+  try {
+    const r = await raw(b.port, 'POST', '/spotify', { headers: { 'content-type': 'application/json' }, body: JSON.stringify({ op: 'lists', lists: { lofi: 'spotify:playlist:3DIjw8eboATMgRN2RC6mz6' } }) })
+    assert.equal(JSON.parse(r.text).ok, false)
+    assert.equal((await (await fetch(b.url + '/spotify/lists')).json()).lists, null)
+  } finally {
+    await b.stop()
+  }
+})
