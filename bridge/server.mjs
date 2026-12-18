@@ -405,7 +405,7 @@ let spotifyLists = (() => { try { const j = JSON.parse(fs.readFileSync(LISTS_FIL
 
 // Where the music plays: the Mac's Spotify app, or a Spotify Connect device on your account (a PS5)
 const connect = createConnect({ file: path.join(os.homedir(), '.config', 'undertone', 'spotify.json') })
-const mac = macDriver()
+const mac = macDriver({ context: (uri) => (connect.connected() ? connect.contextOf(uri) : undefined) })
 const onConnect = () => !!(connect.target() && connect.target().id !== 'mac' && connect.connected())
 const spotify = createSpotify({ stateFile: path.join(HOME, 'spotify-duck.json'), driver: () => (onConnect() ? connect.driver : mac) })
 spotify.recover().then((r) => { if (r.recovered) console.log('undertone: Spotify\'s volume put back after a duck the last bridge left') })

@@ -63,7 +63,10 @@ const num = (s) => Number(String(s || '').replace(',', '.'))
 
 // The Mac's desktop app, through AppleScript. Every driver answers the same calls (state, play, pause,
 // resume, next, volume); bridge/spotify-connect.mjs is the other one, for any Spotify Connect device.
-export function macDriver({ run = osascript, platform = process.platform } = {}) {
+// context(trackUri): the playlist behind the track the app is playing, from somewhere that knows (AppleScript
+// names no playlist; with your account connected, Spotify's Web API does). Without one, context stays
+// unknown and nothing counts as your pick on the Mac (RV-011 F1)
+export function macDriver({ run = osascript, platform = process.platform, context = null } = {}) {
   const mac = platform === 'darwin'
   const off = () => ({ ok: false, error: 'the Spotify app on this Mac is reachable only on a Mac: pick a Spotify Connect device instead' })
   async function tell(body) {
@@ -85,7 +88,12 @@ export function macDriver({ run = osascript, platform = process.platform } = {})
         const out = await run(STATUS)
         if (out === 'off') return { ok: true, running: false }
         const [state, volume, track, artist, uri, position, duration] = out.split('\t')
-        return { ok: true, running: true, state, volume: num(volume), track: track || '', artist: artist || '', uri: uri || '', position: num(position), duration: num(duration), device: 'this Mac' }
+        const s = { ok: true, running: true, state, volume: num(volume), track: track || '', artist: artist || '', uri: uri || '', position: num(position), duration: num(duration), device: 'this Mac' }
+        if (context && s.uri) {
+          const c = await Promise.resolve(context(s.uri)).catch(() => undefined)
+          if (typeof c === 'string') s.context = c
+        }
+        return s
       } catch (err) {
         return { ok: false, error: 'osascript: ' + String(err.message || err).slice(0, 200) }
       }
@@ -119,10 +127,11 @@ export function createSpotify({ run = osascript, platform = process.platform, no
   // Spotify's own radio (a station, nothing at all) is nobody's pick. Alex, 12-18
   const yours = (s) => !!(s && s.running && s.state === 'playing' && isList(s.context) && s.context !== list && s.context !== queue.uri)
 
+  let failure = '' // a change Spotify kept refusing, until the next one lands
   async function status() {
     const s = await D().state()
     if (!s.ok) return s
-    return (last = { ...s, queued: queue.uri, yours: yours(s) })
+    return (last = { ...s, queued: queue.uri, yours: yours(s), ...(failure ? { error: failure } : {}) })
   }
 
   function clearQueue() {
@@ -132,6 +141,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     queue.track = null
     queue.seen = true
     queue.song = false
+    queue.fails = 0
   }
 
   function wait(uri, track, seen, song = false) {
@@ -208,10 +218,18 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       // the Connect driver looks every 2 s)
       const changed = queue.track && s.uri && s.uri !== queue.track
       if (changed || (s.duration > 0 && s.position >= s.duration - END_SLACK_S)) {
+        // Kept until Spotify takes it: refused (rate limited, offline), it's tried on the next polls, then
+        // given up and reported (RV-011 F3)
         const uri = queue.uri
-        clearQueue()
         const r = await D().play(uri)
-        if (r && r.ok !== false && isList(uri)) list = uri
+        if (r && r.ok !== false) {
+          if (queue.uri === uri) clearQueue()
+          if (isList(uri)) list = uri
+          failure = ''
+        } else if (queue.uri === uri && ++queue.fails >= 3) {
+          clearQueue()
+          failure = 'Spotify did not go back to the playlist: ' + ((r && (r.error || r.status)) || 'no answer')
+        }
       }
     } finally {
       checking = false

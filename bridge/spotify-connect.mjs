@@ -170,5 +170,14 @@ export function createConnect({ file, fetch = globalThis.fetch, now = () => Date
     },
   }
 
-  return { configured: () => !!clientId(), connected, clientId, target, setTarget, login, callback, devices, driver, reload: () => { cfg = read() } }
+  // The playlist behind a track the account is playing anywhere (the Mac app names none): '' when that
+  // track isn't what Spotify is playing, undefined when it can't tell
+  async function contextOf(trackUri) {
+    if (!connected()) return undefined
+    const r = await api('GET', '/me/player')
+    if (!r.ok || !r.json || !r.json.item) return r.ok ? '' : undefined
+    return r.json.item.uri === trackUri ? (r.json.context && r.json.context.uri) || '' : undefined
+  }
+
+  return { contextOf, configured: () => !!clientId(), connected, clientId, target, setTarget, login, callback, devices, driver, reload: () => { cfg = read() } }
 }

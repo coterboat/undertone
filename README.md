@@ -48,7 +48,7 @@ SuperCollider is started by the bridge (`sclang` running `sc/undertone.scd`) the
 
 **Playlists** gives each mood a playlist: in Spotify, Share → Copy link, and paste it in. The DJ picks the playlist the same way it picks a mood. A lead change starts the new playlist when the song playing ends. A takeover starts it at once. A mood with no playlist keeps whatever is playing, and Night watch uses Deep field's if it has none of its own.
 
-**Your pick stays yours.** Put on a playlist, album or artist from the Spotify app yourself (on the PS5, your phone) and undertone follows you: the DJ's mood changes leave it alone, and the page says so. **Back to undertone** (or Play) takes the music back to the mood's playlist. Spotify's own autoplay radio is nobody's pick, so the DJ still replaces it.
+**Your pick stays yours.** Put on a playlist, album or artist from the Spotify app yourself (on the PS5, your phone) and undertone follows you: the DJ's mood changes leave it alone, and the page says so. **Back to undertone** (or Play) takes the music back to the mood's playlist. Spotify's own autoplay radio is nobody's pick, so the DJ still replaces it. On this Mac's app undertone can tell what you picked only with your Spotify account connected (the app's AppleScript names the track, not the playlist); without it, the DJ keeps changing moods there.
 
 The playlists live on the bridge (`~/.undertone/spotify-lists.json`), so every page and browser plays the same ones.
 

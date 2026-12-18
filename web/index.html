@@ -585,6 +585,7 @@ const S = {
 const P = { list: new Map(), lead: typeof saved.lead === 'string' ? saved.lead : 'auto' };
 // Spotify as the band (bridge/spotify.mjs): the Spotify app plays the music, the engine only what tells you something
 const SPOT = {
+  gen: 0, // Stop and engine changes bump it: a Play still waiting on the bridge then does nothing (RV-011 F2)
   on: false,            // the Spotify engine is the one picked (engines/spotify.js)
   lists: saved.playlists && typeof saved.playlists === 'object' ? saved.playlists : {}, // mood -> link
   started: null,        // the link undertone last started (or has waiting for the song to end: pending)
@@ -2073,6 +2074,7 @@ function stop() {
   if (S.driving || S.lift || S.drive.phase !== 'off') { S.drive = DJ.createDrive(); S.driving = false; S.lift = false; syncTransport(); }
   applyLevel();
   // A pause drops a change still waiting for its song to end: the next Play starts it instead
+  SPOT.gen += 1;
   if (SPOT.on) { spot({ op: 'pause' }); if (SPOT.pending) { SPOT.started = null; SPOT.pending = false; } }
   setTimeout(() => { if (!S.playing) S.audio.T.pause(); }, 450);
   setPlayUi();
@@ -2176,9 +2178,13 @@ function spotForMood(key, at) {
 // device over, such as an album picked on the PS5 itself: Play takes the music back)
 async function spotStart() {
   if (!SPOT.on) return;
+  const g = SPOT.gen;
+  const live = () => g === SPOT.gen && S.playing && SPOT.on;
   await spotLoadLists();
+  if (!live()) return;
   const link = spotListFor(S.moodKey);
   const now = link ? await fetch('/spotify').then((x) => x.json()).catch(() => null) : null;
+  if (!live()) return;
   const on = now && now.ok && now.context && spotUri(link) === now.context;
   if (link && !on) { SPOT.started = null; spotForMood(S.moodKey, 'now'); }
   else spot({ op: 'resume' }).then((r) => { if (!r.ok) spotSay(r.error, true); else setTimeout(spotPoll, 1500); });
@@ -2197,7 +2203,7 @@ async function spotPoll() {
   const r = await fetch('/spotify').then((x) => x.json()).catch(() => ({ ok: false, error: 'the bridge did not answer' }));
   SPOT.can = !!(r.ok);
   if (r.ok && !r.queued && r.state === 'playing') SPOT.pending = false; // it landed
-  if (!r.ok) spotSay(r.error, true);
+  if (!r.ok || r.error) spotSay(r.error, true);
   else if (!r.running) spotSay('Open the Spotify app, then press Play', true);
   else if (r.state === 'stopped' && r.device) spotSay('Nothing playing on ' + r.device + ': press Play', false);
   else spotSay((r.state === 'playing' ? '▶ ' : '❚❚ ') + (r.track ? r.track + ' · ' + r.artist : 'nothing playing') + (r.device && r.device !== 'this Mac' ? '  on ' + r.device : '') + (r.queued ? '  (next: the new mood\'s playlist, as this song ends)' : '') + (r.yours ? '  (your pick: undertone leaves it be)' : ''));
@@ -2210,6 +2216,7 @@ async function spotPoll() {
 function setBand(on) {
   if (on === SPOT.on) return;
   SPOT.on = on;
+  SPOT.gen += 1;
   if (on) {
     if (S.playing) spotStart();
     spotPoll();
