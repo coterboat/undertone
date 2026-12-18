@@ -48,6 +48,15 @@ SuperCollider is started by the bridge (`sclang` running `sc/undertone.scd`) the
 
 **Playlists** gives each mood a playlist: in Spotify, Share → Copy link, and paste it in. The DJ picks the playlist the same way it picks a mood. A lead change starts the new playlist when the song playing ends. A takeover starts it at once. A mood with no playlist keeps whatever is playing, and Night watch uses Deep field's if it has none of its own.
 
+**On your PS5, or any Spotify device.** Under Playlists, **Play on** picks where the music plays: this Mac's app, or any Spotify Connect device on your account (a PS5, a speaker, a phone), through the Spotify Web API ([bridge/spotify-connect.mjs](bridge/spotify-connect.mjs)). It works from any machine, not only a Mac. Connect your account once:
+
+1. At [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), Create app: any name and description, Redirect URI `http://127.0.0.1:4747/spotify/callback` (the page shows the exact one), tick Web API, Save.
+2. Open the app's Settings and copy its Client ID. It isn't a secret, and there's no client secret anywhere: the sign-in is PKCE.
+3. In undertone, choose Play on → Another device, paste the Client ID, press Connect, and sign in to Spotify in the tab that opens.
+4. Open the Spotify app on the PS5, signed in to the same account, and pick it under Play on.
+
+The sign-in keeps its tokens in `~/.config/undertone/spotify.json`, readable by you only, and only asks to read and control playback. The device must have Spotify open to show up. Some devices don't take volume from outside; the list marks them, and undertone can start, pause and change their music but not duck it. Volume over Connect lags about a second behind a call.
+
 Only a director or a top-level session dips Spotify for its call or its sour note. A subsession (a lane, a director's helper) still plays its call, but the music doesn't move for it ([bridge/tiers.mjs](bridge/tiers.mjs)). coter-kit's live files decide: a session named as a director is top, one named as a lane is a subsession, and otherwise a session in a worktree is a subsession. Without coter-kit, a worktree lane is a subsession.
 
 **A voice call ducks everything, on every engine.** When a prompt arrives on a voice call (coter-kit's voice channel: "Spoken on a voice call…"), undertone drops to a quarter of its level, SuperCollider included, and Spotify to 15% of yours. It stays there until the answer has been read aloud, about 2.6 words a second, worked out at the turn's end; two minutes at most. Only that number of seconds leaves the session, never the prompt or the answer. If the bridge dies while Spotify is ducked, the next bridge puts your volume back (`~/.undertone/spotify-duck.json`).

@@ -1,6 +1,7 @@
-// Spotify as undertone's band: the bridge drives the Spotify desktop app (Mac, AppleScript through
-// osascript), so the music is Spotify's and undertone keeps what tells you something (calls, sour notes,
-// the asks) on top. No API key, no OAuth, nothing billed; starting a chosen playlist needs Premium.
+// Spotify as undertone's band: the music is Spotify's and undertone keeps what tells you something (calls,
+// sour notes, the asks) on top. It plays on the Mac's desktop app (macDriver: AppleScript through osascript,
+// no account setup) or on any Spotify Connect device such as a PS5 (bridge/spotify-connect.mjs: the Web API,
+// your account connected once). Nothing billed; starting a chosen playlist needs Premium.
 //
 //   status()               { ok, running, state, volume, track, artist, uri, position, duration, queued }
 //   play(uri, { at })      at 'now' starts it at once; 'end' when the song playing ends (a lead change
@@ -12,7 +13,7 @@
 //                          make one dip, as deep as the deepest and as long as the longest; `exact` sets the
 //                          end instead (a voice turn that ended says how long the reading takes)
 //
-// It never opens Spotify: every script asks whether the app is running first. Only Spotify URIs and
+// On the Mac it never opens Spotify: every script asks whether the app is running first. Only Spotify URIs and
 // open.spotify.com links are accepted, rebuilt from their parts, so nothing a page sends reaches
 // AppleScript as code.
 
@@ -57,28 +58,11 @@ export function osascript(script) {
 // AppleScript prints numbers with the system's decimal separator
 const num = (s) => Number(String(s || '').replace(',', '.'))
 
-// stateFile: where your volume is noted while a duck holds it down, so a bridge that was killed mid-duck
-// (no chance to put it back) is put right by the next one: recover()
-export function createSpotify({ run = osascript, platform = process.platform, now = () => Date.now(), timers = globalThis, stateFile = null } = {}) {
+// The Mac's desktop app, through AppleScript. Every driver answers the same calls (state, play, pause,
+// resume, next, volume); bridge/spotify-connect.mjs is the other one, for any Spotify Connect device.
+export function macDriver({ run = osascript, platform = process.platform } = {}) {
   const mac = platform === 'darwin'
-  const duck = { base: null, depth: 1, until: 0, timer: null, release: null }
-  const queue = { uri: null, timer: null }
-  let last = null // the newest status, for /health
-
-  const off = () => ({ ok: false, error: 'Spotify control is Mac only for now (it drives the desktop app)' })
-
-  async function status() {
-    if (!mac) return off()
-    try {
-      const out = await run(STATUS)
-      if (out === 'off') return (last = { ok: true, running: false, queued: queue.uri })
-      const [state, volume, track, artist, uri, position, duration] = out.split('\t')
-      return (last = { ok: true, running: true, state, volume: num(volume), track: track || '', artist: artist || '', uri: uri || '', position: num(position), duration: num(duration), queued: queue.uri })
-    } catch (err) {
-      return { ok: false, error: 'osascript: ' + String(err.message || err).slice(0, 200) }
-    }
-  }
-
+  const off = () => ({ ok: false, error: 'the Spotify app on this Mac is reachable only on a Mac: pick a Spotify Connect device instead' })
   async function tell(body) {
     if (!mac) return off()
     try {
@@ -87,6 +71,46 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     } catch (err) {
       return { ok: false, error: 'osascript: ' + String(err.message || err).slice(0, 200) }
     }
+  }
+  return {
+    name: 'mac',
+    mac,
+    pollMs: POLL_MS,
+    async state() {
+      if (!mac) return off()
+      try {
+        const out = await run(STATUS)
+        if (out === 'off') return { ok: true, running: false }
+        const [state, volume, track, artist, uri, position, duration] = out.split('\t')
+        return { ok: true, running: true, state, volume: num(volume), track: track || '', artist: artist || '', uri: uri || '', position: num(position), duration: num(duration), device: 'this Mac' }
+      } catch (err) {
+        return { ok: false, error: 'osascript: ' + String(err.message || err).slice(0, 200) }
+      }
+    },
+    play: (uri) => tell(`play track "${uri}"`),
+    pause: () => tell('pause'),
+    resume: () => tell('play'),
+    next: () => tell('next track'),
+    volume: (v) => tell(`set sound volume to ${Math.max(0, Math.min(100, Math.round(v)))}`),
+  }
+}
+
+// stateFile: where your volume is noted while a duck holds it down, so a bridge that was killed mid-duck
+// (no chance to put it back) is put right by the next one: recover()
+// driver: a driver, or a function giving the one in use now (the bridge switches between the Mac and a
+// Connect device); without one, the Mac's app through `run`
+export function createSpotify({ run = osascript, platform = process.platform, now = () => Date.now(), timers = globalThis, stateFile = null, driver = null } = {}) {
+  const mac = platform === 'darwin'
+  const fallback = macDriver({ run, platform })
+  const D = () => (typeof driver === 'function' ? driver() : driver) || fallback
+  const duck = { base: null, depth: 1, until: 0, timer: null, release: null, driver: null }
+  const queue = { uri: null, timer: null }
+  let last = null // the newest status, for /health
+
+  async function status() {
+    const s = await D().state()
+    if (!s.ok) return s
+    return (last = { ...s, queued: queue.uri })
   }
 
   function clearQueue() {
@@ -102,15 +126,15 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       const s = await status()
       // Nothing playing (paused, stopped, closed): there's no song to wait for
       if (s.ok && s.running && s.state === 'playing') {
-        if (s.uri === uri) { clearQueue(); return { ok: true, queued: false, same: true } }
+        if (s.uri === uri || s.context === uri) { clearQueue(); return { ok: true, queued: false, same: true } }
         clearQueue()
         queue.uri = uri
-        queue.timer = timers.setInterval(checkEnd, POLL_MS)
+        queue.timer = timers.setInterval(checkEnd, D().pollMs || POLL_MS)
         return { ok: true, queued: true }
       }
     }
     clearQueue()
-    return tell(`play track "${uri}"`)
+    return D().play(uri)
   }
 
   let checking = false
@@ -124,14 +148,15 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       if (s.duration > 0 && s.position >= s.duration - END_SLACK_S) {
         const uri = queue.uri
         clearQueue()
-        await tell(`play track "${uri}"`)
+        await D().play(uri)
       }
     } finally {
       checking = false
     }
   }
 
-  const setVolume = (v) => tell(`set sound volume to ${Math.max(0, Math.min(100, Math.round(v)))}`)
+  // A duck's volume goes to the driver it started on, even if the target changes under it
+  const setVolume = (v, d = duck.driver || D()) => d.volume(v)
 
   async function duckFor({ hold = 2, depth = DUCK, exact = false } = {}) {
     hold = Math.max(0.2, Math.min(120, Number(hold) || 2))
@@ -144,7 +169,9 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       await setVolume(duck.base * depth)
     } else if (duck.base == null) {
       const s = await status()
-      if (!s.ok || !s.running || s.state !== 'playing') return { ok: true, ducked: false }
+      // Nothing playing, or a device that doesn't take volume from outside (some consoles): no duck
+      if (!s.ok || !s.running || s.state !== 'playing' || !Number.isFinite(s.volume)) return { ok: true, ducked: false }
+      duck.driver = D()
       duck.base = s.volume
       duck.depth = depth
       note(duck.base)
@@ -173,6 +200,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
         duck.base = null
         duck.depth = 1
         duck.until = 0
+        duck.driver = null
         note(null)
       }
     }, RELEASE_MS / STEPS)
@@ -183,25 +211,26 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     if (duck.timer) timers.clearTimeout(duck.timer)
     if (duck.release) timers.clearInterval(duck.release)
     duck.timer = duck.release = null
-    if (duck.base != null) { const b = duck.base; duck.base = null; duck.depth = 1; duck.until = 0; note(null); await setVolume(b) }
+    if (duck.base != null) { const b = duck.base; const d = duck.driver || D(); duck.base = null; duck.driver = null; duck.depth = 1; duck.until = 0; note(null); await setVolume(b, d) }
   }
 
   function note(base) {
     if (!stateFile) return
     try {
       if (base == null) fs.rmSync(stateFile, { force: true })
-      else fs.writeFileSync(stateFile, JSON.stringify({ base, at: now() }) + '\n')
+      else fs.writeFileSync(stateFile, JSON.stringify({ base, at: now(), driver: (duck.driver || D()).name }) + '\n')
     } catch {}
   }
 
   // A note left by a bridge that died mid-duck: your volume back, if it's still where a duck left it
   // (lower than the note), and only from the last hour
   async function recover() {
-    if (!stateFile || !mac) return { ok: true, recovered: false }
+    if (!stateFile) return { ok: true, recovered: false }
     let j = null
     try { j = JSON.parse(fs.readFileSync(stateFile, 'utf8')) } catch { return { ok: true, recovered: false } }
     note(null)
     if (!j || !Number.isFinite(j.base) || !(now() - j.at < 3_600_000)) return { ok: true, recovered: false }
+    if ((j.driver || 'mac') !== D().name) return { ok: true, recovered: false } // a duck on another target
     const s = await status()
     if (!s.ok || !s.running || !(s.volume < j.base)) return { ok: true, recovered: false }
     const r = await setVolume(j.base)
@@ -213,11 +242,13 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     recover,
     status,
     play,
-    next: () => tell('next track'),
-    pause: async () => { clearQueue(); await restore(); return tell('pause') },
-    resume: () => tell('play'),
+    next: () => D().next(),
+    pause: async () => { clearQueue(); await restore(); return D().pause() },
+    resume: () => D().resume(),
+    // Before the target changes: a duck put back where it started, a waiting change dropped
+    switching: async () => { clearQueue(); await restore() },
     duck: duckFor,
     restore,
-    health: () => ({ mac, running: last ? !!last.running : null, queued: queue.uri, ducked: duck.base != null }),
+    health: () => ({ mac, target: D().name, running: last ? !!last.running : null, queued: queue.uri, ducked: duck.base != null }),
   }
 }

@@ -34,7 +34,8 @@ import { findSclang } from './sclang.mjs'
 import { prune } from './retention.mjs'
 import { writeSummaries, readWeek } from './timesheets.mjs'
 import { superviseSources } from './sources.mjs'
-import { createSpotify } from './spotify.mjs'
+import { createSpotify, macDriver } from './spotify.mjs'
+import { createConnect } from './spotify-connect.mjs'
 import { createTiers } from './tiers.mjs'
 
 const PORT = Number(process.argv.slice(2).find((a) => /^\d+$/.test(a)) || process.env.UNDERTONE_PORT || 4747)
@@ -390,7 +391,11 @@ function pagesChanged() {
 
 // Spotify as the band (bridge/spotify.mjs). Music undertone started stops with the page, as
 // SuperCollider's does; music you started yourself is left alone (only its volume is put back).
-const spotify = createSpotify({ stateFile: path.join(HOME, 'spotify-duck.json') })
+// Where the music plays: the Mac's Spotify app, or a Spotify Connect device on your account (a PS5)
+const connect = createConnect({ file: path.join(os.homedir(), '.config', 'undertone', 'spotify.json') })
+const mac = macDriver()
+const onConnect = () => !!(connect.target() && connect.target().id !== 'mac' && connect.connected())
+const spotify = createSpotify({ stateFile: path.join(HOME, 'spotify-duck.json'), driver: () => (onConnect() ? connect.driver : mac) })
 spotify.recover().then((r) => { if (r.recovered) console.log('undertone: Spotify\'s volume put back after a duck the last bridge left') })
 let spotifyOurs = false
 let spotifyOrphan = null
@@ -412,7 +417,16 @@ async function spotifyOp(body) {
   if (op === 'pause') { spotifyOurs = false; return spotify.pause() }
   if (op === 'next') return spotify.next()
   if (op === 'duck') return spotify.duck({ hold: body.hold, depth: body.depth, exact: body.exact === true })
-  return { ok: false, error: 'op is play, next, pause, resume or duck' }
+  // Play on this Mac ('mac') or a Connect device; what was playing where it was stays as it is
+  if (op === 'target') {
+    await spotify.switching()
+    spotifyOurs = false
+    connect.setTarget(body.id === 'mac' ? { id: 'mac', name: 'this Mac' } : { id: body.id, name: body.name })
+    return { ok: true, target: connect.target() }
+  }
+  // Connect your Spotify account: the sign-in page to open; Spotify sends you back to /spotify/callback
+  if (op === 'connect') return connect.login({ clientId: body.clientId, redirectUri: 'http://127.0.0.1:' + server.address().port + '/spotify/callback' })
+  return { ok: false, error: 'op is play, next, pause, resume, duck, target or connect' }
 }
 
 // SuperCollider keeps the last 30 seconds of its output in a ring buffer; this has it written to a
@@ -662,6 +676,26 @@ const server = http.createServer((req, res) => {
     readJson(req, res, (parsed) => {
       sendToSc(Array.isArray(parsed) ? parsed.slice(0, 200) : [parsed])
       res.writeHead(204).end()
+    })
+    return
+  }
+
+  // Your Spotify devices, and where undertone plays now
+  if (req.method === 'GET' && url.pathname === '/spotify/devices') {
+    const answer = (list) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, mac: mac.mac, configured: connect.configured(), connected: connect.connected(), target: connect.target() || { id: 'mac', name: 'this Mac' }, devices: list.ok ? list.devices : [], error: list.ok ? '' : list.error }))
+    }
+    if (!connect.connected()) answer({ ok: true, devices: [] })
+    else connect.devices().then(answer)
+    return
+  }
+  // Spotify's sign-in sends you back here (the redirect URI your Spotify app lists)
+  if (req.method === 'GET' && url.pathname === '/spotify/callback') {
+    connect.callback({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), error: url.searchParams.get('error') }).then((r) => {
+      const msg = r.ok ? 'Spotify is connected. Close this tab and pick your device under Playlists.' : 'Spotify did not connect: ' + r.error
+      res.writeHead(r.ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.end('<!DOCTYPE html><meta charset="utf-8"><title>undertone</title><body style="font:16px system-ui;background:#16131c;color:#eee;padding:40px">' + msg.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</body>')
     })
     return
   }

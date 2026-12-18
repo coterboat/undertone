@@ -444,3 +444,21 @@ test('/spotify turns away what isn\'t an op or a Spotify link before AppleScript
     await b.stop()
   }
 })
+
+test('/spotify/devices says no account is connected yet; a sign-in undertone did not start is refused; a bad client ID is caught', async () => {
+  const b = await bridge()
+  try {
+    const d = await (await fetch(b.url + '/spotify/devices')).json()
+    assert.equal(d.connected, false)
+    assert.deepEqual(d.target, { id: 'mac', name: 'this Mac' })
+    const cb = await raw(b.port, 'GET', '/spotify/callback?code=x&state=forged')
+    assert.equal(cb.status, 400)
+    assert.match(cb.text, /not the one undertone started/)
+    const post = (body) => raw(b.port, 'POST', '/spotify', { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    assert.match(JSON.parse((await post({ op: 'connect', clientId: 'nope' })).text).error, /32 letters/)
+    const ok = JSON.parse((await post({ op: 'connect', clientId: 'b'.repeat(32) })).text)
+    assert.equal(new URL(ok.url).searchParams.get('redirect_uri'), 'http://127.0.0.1:' + b.port + '/spotify/callback')
+  } finally {
+    await b.stop()
+  }
+})

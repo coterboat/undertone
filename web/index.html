@@ -140,6 +140,13 @@ h1 .under { color: var(--muted); font-weight: 400; }
 .spot-row label span { color: var(--muted); font: 11.5px/1.3 var(--font-mono); margin-left: 6px; }
 .spot-row input { min-height: 36px; background: var(--canvas); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font: 12.5px/1.3 var(--font-mono); min-width: 0; }
 .spot-row input.bad { border-color: var(--fail); }
+.spot-row select { min-height: 36px; background: var(--canvas); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 13px; min-width: 0; }
+.spot-connect { display: grid; gap: 8px; }
+.spot-connect[hidden] { display: none; }
+.spot-connect code { font: 12px var(--font-mono); overflow-wrap: anywhere; }
+.spot-connect a { color: var(--accent); }
+.spot-pair { display: flex; gap: 8px; min-width: 0; }
+.spot-pair input { flex: 1; }
 @media (max-width: 640px) { .spot-row { grid-template-columns: 1fr; gap: 4px; } }
 
 /* score: it grows with the lanes (--rows, set by the page) so none gets squeezed */
@@ -296,6 +303,17 @@ tr.attn td:first-child { color: var(--call); }
     </div>
     <div id="spotLists" class="spot-lists" hidden>
       <p class="hint">A playlist for each mood: in Spotify, Share → Copy link, and paste it here. When the lead project changes, its mood's playlist starts as the song playing ends; a takeover starts at once. A mood with none keeps whatever is playing. Night watch uses Deep field's if it has none.</p>
+      <div class="spot-row">
+        <label for="spotTarget">Play on<span>Spotify Connect</span></label>
+        <select id="spotTarget"></select>
+      </div>
+      <div id="spotConnect" class="spot-connect" hidden>
+        <p class="hint">To play on your PS5 or any other Spotify device, connect your Spotify account once. At <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>: Create app, any name, Redirect URI <code id="spotRedirect"></code>, tick Web API, Save. Open its Settings, copy the Client ID (not the secret) and paste it here. On the PS5, open the Spotify app signed in to the same account so it shows up.</p>
+        <div class="spot-row">
+          <label for="spotClient">Client ID</label>
+          <span class="spot-pair"><input id="spotClient" type="text" autocomplete="off" spellcheck="false" placeholder="32 letters and digits"><button id="spotConnectBtn" class="ear" type="button">Connect</button></span>
+        </div>
+      </div>
       <div id="spotRows"></div>
     </div>
     <span id="earStatus" class="ear-status" aria-live="polite"></span>
@@ -2114,7 +2132,8 @@ async function spotPoll() {
   if (r.ok && !r.queued && r.state === 'playing') SPOT.pending = false; // it landed
   if (!r.ok) spotSay(r.error, true);
   else if (!r.running) spotSay('Open the Spotify app, then press Play', true);
-  else spotSay((r.state === 'playing' ? '▶ ' : '❚❚ ') + (r.track ? r.track + ' · ' + r.artist : 'nothing playing') + (r.queued ? '  (next: the new mood\'s playlist, as this song ends)' : ''));
+  else if (r.state === 'stopped' && r.device) spotSay('Nothing playing on ' + r.device + ': press Play', false);
+  else spotSay((r.state === 'playing' ? '▶ ' : '❚❚ ') + (r.track ? r.track + ' · ' + r.artist : 'nothing playing') + (r.device && r.device !== 'this Mac' ? '  on ' + r.device : '') + (r.queued ? '  (next: the new mood\'s playlist, as this song ends)' : ''));
   if (SPOT.on) spotTimer = setTimeout(spotPoll, 5000);
 }
 
@@ -2139,6 +2158,48 @@ function renderBand() {
   if (!SPOT.on) { qs('#spotLists').hidden = true; qs('#spotListsBtn').setAttribute('aria-expanded', 'false'); }
 }
 
+// Where it plays: this Mac's app, or a Spotify Connect device (the PS5) once your account is connected
+async function renderSpotTarget() {
+  const d = await fetch('/spotify/devices').then((r) => r.json()).catch(() => null);
+  const sel = qs('#spotTarget');
+  if (!d) { sel.innerHTML = '<option>the bridge did not answer</option>'; return; }
+  qs('#spotRedirect').textContent = location.protocol + '//127.0.0.1:' + location.port + '/spotify/callback';
+  const opts = [];
+  if (d.mac) opts.push({ id: 'mac', name: 'This Mac (the Spotify app)' });
+  for (const x of d.devices) opts.push({ id: x.id, name: x.name + (x.volume == null ? ' (no ducking: it takes no volume from outside)' : '') });
+  // The device picked before, even while it isn't showing (Spotify closed on it)
+  if (d.target.id !== 'mac' && !opts.some((o) => o.id === d.target.id)) opts.push({ id: d.target.id, name: d.target.name + ' (not showing: open Spotify on it)' });
+  opts.push({ id: '', name: d.connected ? 'Refresh the device list' : 'Another device (PS5, speaker...): connect Spotify' });
+  sel.innerHTML = opts.map((o) => `<option value="${esc(o.id)}" data-name="${esc(o.name.replace(/ \(.*$/, ''))}" ${o.id === d.target.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('');
+  qs('#spotConnect').hidden = d.connected;
+  if (d.error) spotSay(d.error, true);
+}
+qs('#spotTarget').addEventListener('change', async (ev) => {
+  const o = ev.target.selectedOptions[0];
+  if (!o.value) {
+    qs('#spotConnect').hidden = false;
+    await renderSpotTarget();
+    if (!qs('#spotConnect').hidden) qs('#spotClient').focus();
+    return;
+  }
+  const r = await spot({ op: 'target', id: o.value, name: o.dataset.name });
+  if (!r.ok) { spotSay(r.error, true); return; }
+  // The music moves: the mood's playlist starts on the new device
+  SPOT.started = null;
+  SPOT.pending = false;
+  if (S.playing && SPOT.on) spotStart();
+  spotPoll();
+});
+qs('#spotConnectBtn').addEventListener('click', async () => {
+  const r = await spot({ op: 'connect', clientId: qs('#spotClient').value.trim() });
+  if (!r.ok) { spotSay(r.error, true); return; }
+  window.open(r.url, '_blank', 'noopener');
+  spotSay('Sign in to Spotify in the tab that opened, then come back and pick your device');
+  // The list fills in once you're back
+  const back = () => { if (document.visibilityState === 'visible') { renderSpotTarget(); document.removeEventListener('visibilitychange', back); } };
+  document.addEventListener('visibilitychange', back);
+});
+
 function renderSpotRows() {
   qs('#spotRows').innerHTML = Object.entries(MOODS).map(([k, m]) => {
     const v = SPOT.lists[k] || '';
@@ -2152,7 +2213,7 @@ qs('#spotListsBtn').addEventListener('click', () => {
   const open = qs('#spotLists').hidden;
   qs('#spotLists').hidden = !open;
   qs('#spotListsBtn').setAttribute('aria-expanded', String(open));
-  if (open) renderSpotRows();
+  if (open) { renderSpotRows(); renderSpotTarget(); }
 });
 qs('#spotRows').addEventListener('change', (ev) => {
   const el = ev.target.closest('input[data-mood]');
