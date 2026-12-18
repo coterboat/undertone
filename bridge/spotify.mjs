@@ -105,7 +105,9 @@ export function createSpotify({ run = osascript, platform = process.platform, no
   const fallback = macDriver({ run, platform })
   const D = () => (typeof driver === 'function' ? driver() : driver) || fallback
   const duck = { base: null, depth: 1, until: 0, timer: null, release: null, driver: null }
-  const queue = { uri: null, timer: null }
+  const queue = { uri: null, timer: null, track: null, seen: true, at: 0 }
+  let list = null // the playlist (album, artist, show) undertone played last: where a one-off song goes back to
+  const isList = (u) => /^spotify:(playlist|album|artist|show):/.test(u || '')
   let last = null // the newest status, for /health
 
   async function status() {
@@ -118,6 +120,16 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     if (queue.timer) timers.clearInterval(queue.timer)
     queue.timer = null
     queue.uri = null
+    queue.track = null
+    queue.seen = true
+  }
+
+  function wait(uri, track, seen) {
+    queue.uri = uri
+    queue.track = track
+    queue.seen = seen
+    queue.at = now()
+    queue.timer = timers.setInterval(checkEnd, D().pollMs || POLL_MS)
   }
 
   async function play(input, { at = 'now' } = {}) {
@@ -129,14 +141,19 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       if (s.ok && s.running && s.state === 'playing') {
         if (s.uri === uri || s.context === uri) { clearQueue(); return { ok: true, queued: false, same: true } }
         clearQueue()
-        queue.uri = uri
-        queue.track = s.uri
-        queue.timer = timers.setInterval(checkEnd, D().pollMs || POLL_MS)
+        wait(uri, s.uri, true)
+        if (isList(uri)) list = uri
         return { ok: true, queued: true }
       }
     }
     clearQueue()
-    return D().play(uri)
+    // A single song (asked for by a session or on a voice call) is a one-off: once it ends, back to the
+    // playlist undertone was playing, not on to Spotify's autoplay radio of that song
+    const back = !isList(uri) ? list || (await status().then((s) => (s.ok && isList(s.context) ? s.context : null))) : null
+    const r = await D().play(uri)
+    if (isList(uri)) list = uri
+    else if (back && r && r.ok !== false) wait(back, uri, false)
+    return r
   }
 
   let checking = false
@@ -147,6 +164,13 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       const s = await status()
       if (!s.ok || !s.running) return clearQueue()
       if (s.state !== 'playing') return // paused: wait
+      // A song just asked for: Spotify reports it a poll or two late, and the track before it is not its end.
+      // One that never shows up (Spotify didn't take it) leaves nothing waiting
+      if (!queue.seen) {
+        if (s.uri === queue.track) queue.seen = true
+        else if (now() - queue.at > 30_000) clearQueue()
+        return
+      }
       // The song's last seconds, or the next song already started (a poll can miss the last seconds:
       // the Connect driver looks every 2 s)
       const changed = queue.track && s.uri && s.uri !== queue.track
@@ -154,6 +178,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
         const uri = queue.uri
         clearQueue()
         await D().play(uri)
+        if (isList(uri)) list = uri
       }
     } finally {
       checking = false
