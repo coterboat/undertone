@@ -58,7 +58,12 @@ export function createConnect({ file, fetch = globalThis.fetch, now = () => Date
   }
 
   async function token(params) {
-    const r = await fetch(ACCOUNTS + '/api/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(params).toString() })
+    let r
+    try {
+      r = await fetch(ACCOUNTS + '/api/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(params).toString() })
+    } catch (err) {
+      return { ok: false, error: 'Spotify did not answer: ' + String(err.message || err).slice(0, 120) } // RV-007 F3
+    }
     const j = await r.json().catch(() => ({}))
     if (!r.ok || !j.access_token) return { ok: false, error: 'Spotify said ' + (j.error_description || j.error || r.status) }
     cfg.accessToken = j.access_token

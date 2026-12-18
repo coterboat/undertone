@@ -22,6 +22,7 @@ import fs from 'node:fs'
 
 export const DUCK = 0.4 // of your volume, while a call, a sour note or an ask plays
 export const VOICE_DUCK = 0.15 // while a voice call's answer is read aloud
+const RETRY_MS = 5000
 export const RELEASE_MS = 1800 // back up over this long, in a few steps
 const STEPS = 4
 const POLL_MS = 1000 // while a playlist waits for the song to end
@@ -129,6 +130,7 @@ export function createSpotify({ run = osascript, platform = process.platform, no
         if (s.uri === uri || s.context === uri) { clearQueue(); return { ok: true, queued: false, same: true } }
         clearQueue()
         queue.uri = uri
+        queue.track = s.uri
         queue.timer = timers.setInterval(checkEnd, D().pollMs || POLL_MS)
         return { ok: true, queued: true }
       }
@@ -145,7 +147,10 @@ export function createSpotify({ run = osascript, platform = process.platform, no
       const s = await status()
       if (!s.ok || !s.running) return clearQueue()
       if (s.state !== 'playing') return // paused: wait
-      if (s.duration > 0 && s.position >= s.duration - END_SLACK_S) {
+      // The song's last seconds, or the next song already started (a poll can miss the last seconds:
+      // the Connect driver looks every 2 s)
+      const changed = queue.track && s.uri && s.uri !== queue.track
+      if (changed || (s.duration > 0 && s.position >= s.duration - END_SLACK_S)) {
         const uri = queue.uri
         clearQueue()
         await D().play(uri)
@@ -156,9 +161,18 @@ export function createSpotify({ run = osascript, platform = process.platform, no
   }
 
   // A duck's volume goes to the driver it started on, even if the target changes under it
-  const setVolume = (v, d = duck.driver || D()) => d.volume(v)
+  const setVolume = async (v, d = duck.driver || D()) => (await d.volume(v)) || { ok: true }
 
-  async function duckFor({ hold = 2, depth = DUCK, exact = false } = {}) {
+  // Duck changes run one at a time: two calls asking at once must not both read the volume as "yours"
+  // (the second would read the first's ducked level and keep it). RV-007 F2
+  let chain = Promise.resolve()
+  const serial = (fn) => (...a) => {
+    const p = chain.then(() => fn(...a))
+    chain = p.catch(() => {})
+    return p
+  }
+
+  const duckFor = serial(async ({ hold = 2, depth = DUCK, exact = false } = {}) => {
     hold = Math.max(0.2, Math.min(120, Number(hold) || 2))
     depth = Math.max(0, Math.min(1, Number.isFinite(Number(depth)) ? Number(depth) : DUCK))
     const until = now() + hold * 1000
@@ -182,8 +196,21 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     }
     duck.until = exact ? until : Math.max(duck.until, until)
     if (duck.timer) timers.clearTimeout(duck.timer)
-    duck.timer = timers.setTimeout(release, duck.until - now())
+    duck.timer = timers.setTimeout(release, Math.max(0, duck.until - now()))
     return { ok: true, ducked: true }
+  })
+
+  // Back to your volume, and only then forgotten: a volume Spotify refused to take (offline, rate
+  // limited) keeps the duck and its note, to try again and for the next bridge's recover(). RV-007 F1
+  const settle = async (base, d) => {
+    const r = await setVolume(base, d)
+    if (!r.ok) return r
+    duck.base = null
+    duck.depth = 1
+    duck.until = 0
+    duck.driver = null
+    note(null)
+    return r
   }
 
   function release() {
@@ -191,28 +218,26 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     const base = duck.base
     const from = duck.depth
     let step = 0
-    duck.release = timers.setInterval(() => {
+    const id = timers.setInterval(serial(async () => {
+      if (duck.release !== id) return // a newer duck took over
       step += 1
-      setVolume(base * (from + (1 - from) * (step / STEPS)))
-      if (step >= STEPS) {
-        timers.clearInterval(duck.release)
-        duck.release = null
-        duck.base = null
-        duck.depth = 1
-        duck.until = 0
-        duck.driver = null
-        note(null)
-      }
-    }, RELEASE_MS / STEPS)
+      if (step < STEPS) return void (await setVolume(base * (from + (1 - from) * (step / STEPS))))
+      timers.clearInterval(id)
+      duck.release = null
+      const r = await settle(base, duck.driver)
+      if (!r.ok) { duck.depth = from; duck.timer = timers.setTimeout(release, RETRY_MS) }
+    }), RELEASE_MS / STEPS)
+    duck.release = id
   }
 
   // Leave the volume where you had it (the bridge is leaving, or the page stopped)
-  async function restore() {
+  const restore = serial(async () => {
     if (duck.timer) timers.clearTimeout(duck.timer)
     if (duck.release) timers.clearInterval(duck.release)
     duck.timer = duck.release = null
-    if (duck.base != null) { const b = duck.base; const d = duck.driver || D(); duck.base = null; duck.driver = null; duck.depth = 1; duck.until = 0; note(null); await setVolume(b, d) }
-  }
+    if (duck.base == null) return { ok: true }
+    return settle(duck.base, duck.driver || D())
+  })
 
   function note(base) {
     if (!stateFile) return
@@ -228,12 +253,14 @@ export function createSpotify({ run = osascript, platform = process.platform, no
     if (!stateFile) return { ok: true, recovered: false }
     let j = null
     try { j = JSON.parse(fs.readFileSync(stateFile, 'utf8')) } catch { return { ok: true, recovered: false } }
-    note(null)
-    if (!j || !Number.isFinite(j.base) || !(now() - j.at < 3_600_000)) return { ok: true, recovered: false }
-    if ((j.driver || 'mac') !== D().name) return { ok: true, recovered: false } // a duck on another target
+    if (!j || !Number.isFinite(j.base) || !(now() - j.at < 3_600_000)) { note(null); return { ok: true, recovered: false } }
+    // A duck on another target, or Spotify not answering: the note stays for a later start (an hour at most)
+    if ((j.driver || 'mac') !== D().name) return { ok: true, recovered: false }
     const s = await status()
-    if (!s.ok || !s.running || !(s.volume < j.base)) return { ok: true, recovered: false }
+    if (!s.ok || !s.running) return { ok: true, recovered: false }
+    if (!(s.volume < j.base)) { note(null); return { ok: true, recovered: false } }
     const r = await setVolume(j.base)
+    if (r.ok) note(null)
     return { ...r, recovered: r.ok }
   }
 

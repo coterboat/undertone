@@ -687,12 +687,12 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ ok: true, mac: mac.mac, configured: connect.configured(), connected: connect.connected(), target: connect.target() || { id: 'mac', name: 'this Mac' }, devices: list.ok ? list.devices : [], error: list.ok ? '' : list.error }))
     }
     if (!connect.connected()) answer({ ok: true, devices: [] })
-    else connect.devices().then(answer)
+    else connect.devices().catch((err) => ({ ok: false, error: String(err.message || err) })).then(answer)
     return
   }
   // Spotify's sign-in sends you back here (the redirect URI your Spotify app lists)
   if (req.method === 'GET' && url.pathname === '/spotify/callback') {
-    connect.callback({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), error: url.searchParams.get('error') }).then((r) => {
+    connect.callback({ code: url.searchParams.get('code'), state: url.searchParams.get('state'), error: url.searchParams.get('error') }).catch((err) => ({ ok: false, error: String(err.message || err) })).then((r) => {
       const msg = r.ok ? 'Spotify is connected. Close this tab and pick your device under Playlists.' : 'Spotify did not connect: ' + r.error
       res.writeHead(r.ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end('<!DOCTYPE html><meta charset="utf-8"><title>undertone</title><body style="font:16px system-ui;background:#16131c;color:#eee;padding:40px">' + msg.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</body>')
@@ -706,7 +706,7 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify(r))
     }
     if (req.method === 'GET') spotify.status().then(answer)
-    else readJson(req, res, (body) => spotifyOp(body).then(answer))
+    else readJson(req, res, (body) => spotifyOp(body).catch((err) => ({ ok: false, error: String(err.message || err) })).then(answer))
     return
   }
 

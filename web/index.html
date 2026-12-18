@@ -708,7 +708,8 @@ const levelDb = () => S.volume + (mood().trim || 0);
 function applyMoodLevel(seconds = 2) {
   if (!S.audio) return;
   Tone.getDestination().volume.rampTo(levelDb(), seconds);
-  E('level', S.playing ? Math.pow(10, levelDb() / 20) : 0);
+  // Under a voice call's answer it stays down (RV-007 F5: SuperCollider sits outside the master gain)
+  E('level', S.playing ? Math.pow(10, levelDb() / 20) * voiceGain() : 0);
 }
 
 // While a voice call's answer is read aloud, everything undertone plays sits this far down, on every
